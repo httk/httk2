@@ -81,6 +81,7 @@ make fetch             # git fetch in every managed repository
 make pull              # fast-forward current branches from their configured upstreams
 make update-submodules # update the documentation site's pinned submodule checkouts
 make push              # git push in every repository, including this one
+make status            # git status in every repository under modules/
 make install-minimal   # editable-install the httk modules without any extras
 make install           # editable-install the workspace with the [default] extras
 make install-develop   # ... adding the [dev] tooling extras
