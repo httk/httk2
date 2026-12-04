@@ -18,6 +18,13 @@ def main() -> int:
     )
     check.add_argument("--modules-dir", type=Path, default=Path("modules"))
     check.add_argument("--modules", nargs="+", required=True)
+    check.add_argument(
+        "--pythons",
+        nargs="+",
+        default=list(release_batch.PYTHONS),
+        metavar="VERSION",
+        help="Code-matrix Python versions to check (default: all; 3.12 is required).",
+    )
     docs = commands.add_parser(
         "docs", help="Prepare strict version-pinned documentation."
     )
@@ -36,13 +43,15 @@ def main() -> int:
     state_path = args.state.resolve()
     try:
         if args.command == "check":
+            # A mistyped version list is refused before the earlier state is touched.
+            release_batch.python_lanes(args.pythons)
             # Invalidate before selection too: a moved or malformed tag must not
             # leave the preceding successful batch available for publication.
             release_batch.save_state(state_path, {"schema": 1, "status": "checking"})
             selections = release_batch.select_modules(
                 args.modules_dir.resolve(), args.modules
             )
-            release_batch.check_batch(selections, state_path)
+            release_batch.check_batch(selections, state_path, args.pythons)
         elif args.command == "docs":
             from tools.release_docs import build_docs
 

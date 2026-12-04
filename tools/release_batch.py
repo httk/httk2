@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -625,13 +626,46 @@ def _wheel_gate(
     return wheels
 
 
-def check_batch(selections: list[Selection], state_path: Path) -> dict[str, object]:
+def python_lanes(requested: Iterable[str] = PYTHONS) -> tuple[str, ...]:
+    """Return the code-matrix Python versions to check, in matrix order.
+
+    A subset of :data:`PYTHONS` narrows a rerun; it must keep 3.12, whose environment
+    also serves the npm installs and the wheel gate.
+
+    :param requested: The versions to check; all of :data:`PYTHONS` by default.
+    :return: The requested versions, each once, in :data:`PYTHONS` order.
+    :raises ValueError: If a version is outside the matrix or 3.12 is missing.
+    """
+    chosen = set(requested)
+    unknown = sorted(chosen - set(PYTHONS))
+    if unknown:
+        raise ValueError(
+            f"Python {', '.join(unknown)} is not in the code matrix ({', '.join(PYTHONS)})"
+        )
+    if "3.12" not in chosen:
+        raise ValueError(
+            "the code matrix needs Python 3.12: the npm installs and the wheel gate use it"
+        )
+    return tuple(version for version in PYTHONS if version in chosen)
+
+
+def check_batch(
+    selections: list[Selection], state_path: Path, pythons: Iterable[str] = PYTHONS
+) -> dict[str, object]:
     """Snapshot and run all code gates for an exact batch, retaining evidence.
 
     :param selections: Selected, immutable revisions.
     :param state_path: Ignored local JSON state to create or replace.
+    :param pythons: The code-matrix Python versions to run (see :func:`python_lanes`);
+        the state records them.
     :return: The successful state dictionary.
     """
+    lanes = python_lanes(pythons)
+    if lanes != PYTHONS:
+        print(
+            f"Checking Python {', '.join(lanes)} only, of the full matrix {', '.join(PYTHONS)}",
+            flush=True,
+        )
     old: dict[str, object] = {}
     if state_path.exists():
         old = load_state(state_path)
@@ -645,6 +679,7 @@ def check_batch(selections: list[Selection], state_path: Path) -> dict[str, obje
         "status": "failed",
         "work": str(work),
         "selections": [],
+        "pythons": list(lanes),
     }
     save_state(state_path, state)
     try:
@@ -672,7 +707,7 @@ def check_batch(selections: list[Selection], state_path: Path) -> dict[str, obje
                     environment(work / "venvs/3.12"),
                     work / f"logs/npm-{selection.name}.log",
                 )
-        for version in PYTHONS:
+        for version in lanes:
             venv = work / "venvs" / version
             env = environment(venv)
             run(

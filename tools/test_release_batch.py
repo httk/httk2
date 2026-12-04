@@ -393,6 +393,46 @@ class ReleaseBatchTests(unittest.TestCase):
         self.assertFalse(any("docs" in command for command in rendered))
         self.assertEqual(release_batch.load_state(state_path)["status"], "code-passed")
 
+    def test_python_lanes_keep_matrix_order_and_require_3_12(self) -> None:
+        """A narrowed matrix is a subset of the full one, in its order, and keeps 3.12."""
+        self.assertEqual(release_batch.python_lanes(), release_batch.PYTHONS)
+        self.assertEqual(
+            release_batch.python_lanes(["3.15", "3.12", "3.15"]), ("3.12", "3.15")
+        )
+        with self.assertRaisesRegex(ValueError, "3.11 is not in the code matrix"):
+            release_batch.python_lanes(["3.12", "3.11"])
+        with self.assertRaisesRegex(ValueError, "needs Python 3.12"):
+            release_batch.python_lanes(["3.15"])
+
+    def test_a_narrowed_check_runs_and_records_only_the_named_pythons(self) -> None:
+        """Only the named versions get environments, and the state records them."""
+        repo = self.repo()
+        selection = release_batch.Selection(
+            "mod", repo, _git(repo, "rev-parse", "HEAD"), "1.0.0", True, "v1.0.0-rc0"
+        )
+        state_path = self.root / "state.json"
+        work = self.root / "work"
+        commands: list[list[str]] = []
+
+        def capture(
+            command: list[str], cwd: Path, env: dict[str, str], log: Path
+        ) -> None:
+            commands.append(command)
+
+        with (
+            patch.object(release_batch.tempfile, "mkdtemp", return_value=str(work)),
+            patch.object(release_batch, "run", side_effect=capture),
+            patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
+        ):
+            state = release_batch.check_batch([selection], state_path, ["3.15", "3.12"])
+        venvs = [command[4] for command in commands if command[:2] == ["uv", "venv"]]
+        self.assertEqual(venvs, ["3.12", "3.15"])
+        self.assertEqual(state["pythons"], ["3.12", "3.15"])
+        self.assertEqual(
+            release_batch.load_state(state_path)["pythons"], ["3.12", "3.15"]
+        )
+        self.assertEqual(state["status"], "code-passed")
+
     def test_code_gate_installs_declared_dev_ci_and_default_extras(self) -> None:
         """The code gate requests dev, ci and default where declared, never docs or release."""
         repo = self.repo()
