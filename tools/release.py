@@ -23,7 +23,7 @@ def main() -> int:
         nargs="+",
         default=list(release_batch.PYTHONS),
         metavar="VERSION",
-        help="Code-matrix Python versions to check (default: all; 3.12 is required).",
+        help="Code-matrix Python versions to check (default: all).",
     )
     docs = commands.add_parser(
         "docs", help="Prepare strict version-pinned documentation."

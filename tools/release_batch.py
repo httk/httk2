@@ -535,6 +535,14 @@ def _wheel_gate(
     batch_wheels = []
     venv = work / "venvs/3.12"
     env = environment(venv)
+    if not (venv / "bin/python").exists():
+        # The matrix skipped 3.12 (a narrowed rerun): build in an environment of its own.
+        run(
+            ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
+            work,
+            env,
+            work / "logs/3.12-venv.log",
+        )
     run(
         [
             "uv",
@@ -629,12 +637,12 @@ def _wheel_gate(
 def python_lanes(requested: Iterable[str] = PYTHONS) -> tuple[str, ...]:
     """Return the code-matrix Python versions to check, in matrix order.
 
-    A subset of :data:`PYTHONS` narrows a rerun; it must keep 3.12, whose environment
-    also serves the npm installs and the wheel gate.
+    A non-empty subset of :data:`PYTHONS` narrows a rerun. The wheel gate builds on
+    Python 3.12 whether or not its lane runs.
 
     :param requested: The versions to check; all of :data:`PYTHONS` by default.
     :return: The requested versions, each once, in :data:`PYTHONS` order.
-    :raises ValueError: If a version is outside the matrix or 3.12 is missing.
+    :raises ValueError: If a version is outside the matrix or none is named.
     """
     chosen = set(requested)
     unknown = sorted(chosen - set(PYTHONS))
@@ -642,10 +650,8 @@ def python_lanes(requested: Iterable[str] = PYTHONS) -> tuple[str, ...]:
         raise ValueError(
             f"Python {', '.join(unknown)} is not in the code matrix ({', '.join(PYTHONS)})"
         )
-    if "3.12" not in chosen:
-        raise ValueError(
-            "the code matrix needs Python 3.12: the npm installs and the wheel gate use it"
-        )
+    if not chosen:
+        raise ValueError("name at least one code-matrix Python version")
     return tuple(version for version in PYTHONS if version in chosen)
 
 

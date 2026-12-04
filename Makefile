@@ -173,8 +173,8 @@ release-prepare:
 ci:
 	$(PYTHON) -m unittest discover -s tools -p 'test_*.py'
 
-# PYTHONS="3.12 3.15" limits release-check-all to those code-matrix Python
-# versions (3.12 is required); the batch state records the versions checked.
+# PYTHONS="3.15" (or "3.12 3.15", ...) limits release-check-all to those
+# code-matrix Python versions; the batch state records the versions checked.
 PYTHONS ?=
 release-check-all:
 	$(RELEASE_BATCH) check --modules-dir "$(MODULES_DIR)" --modules $(HTTK_MODULES) \

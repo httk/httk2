@@ -393,16 +393,17 @@ class ReleaseBatchTests(unittest.TestCase):
         self.assertFalse(any("docs" in command for command in rendered))
         self.assertEqual(release_batch.load_state(state_path)["status"], "code-passed")
 
-    def test_python_lanes_keep_matrix_order_and_require_3_12(self) -> None:
-        """A narrowed matrix is a subset of the full one, in its order, and keeps 3.12."""
+    def test_python_lanes_are_a_nonempty_subset_in_matrix_order(self) -> None:
+        """A narrowed matrix is a non-empty subset of the full one, in its order."""
         self.assertEqual(release_batch.python_lanes(), release_batch.PYTHONS)
         self.assertEqual(
             release_batch.python_lanes(["3.15", "3.12", "3.15"]), ("3.12", "3.15")
         )
         with self.assertRaisesRegex(ValueError, "3.11 is not in the code matrix"):
             release_batch.python_lanes(["3.12", "3.11"])
-        with self.assertRaisesRegex(ValueError, "needs Python 3.12"):
-            release_batch.python_lanes(["3.15"])
+        self.assertEqual(release_batch.python_lanes(["3.15"]), ("3.15",))
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            release_batch.python_lanes([])
 
     def test_a_narrowed_check_runs_and_records_only_the_named_pythons(self) -> None:
         """Only the named versions get environments, and the state records them."""
@@ -424,13 +425,11 @@ class ReleaseBatchTests(unittest.TestCase):
             patch.object(release_batch, "run", side_effect=capture),
             patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
         ):
-            state = release_batch.check_batch([selection], state_path, ["3.15", "3.12"])
+            state = release_batch.check_batch([selection], state_path, ["3.15"])
         venvs = [command[4] for command in commands if command[:2] == ["uv", "venv"]]
-        self.assertEqual(venvs, ["3.12", "3.15"])
-        self.assertEqual(state["pythons"], ["3.12", "3.15"])
-        self.assertEqual(
-            release_batch.load_state(state_path)["pythons"], ["3.12", "3.15"]
-        )
+        self.assertEqual(venvs, ["3.15"])
+        self.assertEqual(state["pythons"], ["3.15"])
+        self.assertEqual(release_batch.load_state(state_path)["pythons"], ["3.15"])
         self.assertEqual(state["status"], "code-passed")
 
     def test_code_gate_installs_declared_dev_ci_and_default_extras(self) -> None:
@@ -499,6 +498,11 @@ class ReleaseBatchTests(unittest.TestCase):
 
         with patch.object(release_batch, "run", side_effect=capture):
             release_batch._wheel_gate([selection], work, {"mod": source}, constraints)
+        # No 3.12 lane ran here, so the gate made its own 3.12 build environment first.
+        self.assertEqual(
+            commands[0],
+            ["uv", "venv", "--seed", "--python", "3.12", str(work / "venvs/3.12")],
+        )
         install = next(
             command
             for command in commands

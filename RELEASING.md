@@ -64,13 +64,14 @@ signing key for the final publication command. The code matrix uses Python
    of this batch are supplied locally rather than deferred to another cycle.
 
    To rerun only some Python versions, for example after a fix that cannot
-   affect the others, name them; 3.12 is always required:
+   affect the others, name them:
 
    ```console
-   make release-check-all PYTHONS="3.12 3.15"
+   make release-check-all PYTHONS="3.15"
    ```
 
-   The batch state records the versions checked (`pythons`). The omitted
+   The distribution and wheel checks run on Python 3.12 either way. The batch
+   state records the versions checked (`pythons`). The omitted
    versions then rest on the earlier run, so do this only when the changes
    since that run cannot affect them.
 
