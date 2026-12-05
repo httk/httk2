@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -16,6 +17,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 PYTHONS = ("3.12", "3.13", "3.14", "3.15")
+#: Fixed directory for all release-stage work: snapshots, environments, wheels, logs,
+#: docs builds and, as ``tmp``, the ``TMPDIR`` of every command run. Each code check
+#: removes it whole (see :func:`release_root`); nothing else is ever removed.
+RELEASE_ROOT = Path("/tmp/httk-release-tests")
 _RC = re.compile(r"^v(\d+)\.(\d+)\.(\d+)-rc0$")
 _STABLE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
@@ -351,8 +356,42 @@ def _assert_source_unchanged(
         raise ValueError(f"{repo}: a gate added source files: {', '.join(unexpected)}")
 
 
+def release_root(*, fresh: bool = False) -> Path:
+    """Return :data:`RELEASE_ROOT`, created if missing with its ``tmp`` directory.
+
+    With *fresh*, an existing :data:`RELEASE_ROOT` is first removed whole, but only
+    when it is a real directory (not a symlink) that this user owns; anything else
+    is refused and left alone. Only this fixed path is ever removed.
+
+    :param fresh: Remove the previous run's directory first.
+    :return: :data:`RELEASE_ROOT`.
+    :raises ValueError: If :data:`RELEASE_ROOT` is not this user's own directory.
+    """
+    try:
+        info = RELEASE_ROOT.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None and (
+        not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+    ):
+        raise ValueError(
+            f"{RELEASE_ROOT} is not a directory owned by this user; remove it by hand"
+        )
+    if info is not None and fresh:
+        shutil.rmtree(RELEASE_ROOT)  # refuses a symlink; never follows one inside
+        info = None
+    if info is None:
+        RELEASE_ROOT.mkdir(mode=0o700)
+    (RELEASE_ROOT / "tmp").mkdir(exist_ok=True)
+    return RELEASE_ROOT
+
+
 def environment(venv: Path) -> dict[str, str]:
-    """Return a scrubbed command environment rooted at *venv*."""
+    """Return a scrubbed command environment rooted at *venv*.
+
+    Its ``TMPDIR`` is :data:`RELEASE_ROOT`'s ``tmp``, so the temporary files of the
+    commands (pytest's among them) are removed with it.
+    """
     excluded = {
         "VIRTUAL_ENV",
         "MAKEFLAGS",
@@ -388,6 +427,7 @@ def environment(venv: Path) -> dict[str, str]:
         PIP_CONFIG_FILE=os.devnull,
         UV_CONFIG_FILE=os.devnull,
         VIRTUAL_ENV=str(venv),
+        TMPDIR=str(RELEASE_ROOT / "tmp"),
     )
     return env
 
@@ -533,16 +573,14 @@ def _wheel_gate(
     wheels = work / "wheels"
     wheels.mkdir()
     batch_wheels = []
-    venv = work / "venvs/3.12"
+    venv = work / "venvs/3.12"  # the lane's own was removed once it passed
     env = environment(venv)
-    if not (venv / "bin/python").exists():
-        # The matrix skipped 3.12 (a narrowed rerun): build in an environment of its own.
-        run(
-            ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
-            work,
-            env,
-            work / "logs/3.12-venv.log",
-        )
+    run(
+        ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
+        work,
+        env,
+        work / "logs/3.12/build-venv.log",
+    )
     run(
         [
             "uv",
@@ -679,7 +717,8 @@ def check_batch(
             old["status"] = "invalidated"
             old.pop("docs", None)
             save_state(state_path, old)
-    work = Path(tempfile.mkdtemp(prefix="httk-release-batch-"))
+    work = release_root(fresh=True) / "check"
+    work.mkdir()
     state: dict[str, object] = {
         "schema": 1,
         "status": "failed",
@@ -763,7 +802,9 @@ def check_batch(
                     env,
                     work / f"logs/{version}-{selection.name}-ci.log",
                 )
+            shutil.rmtree(venv)  # passed: only its logs are evidence
         state["wheels"] = str(_wheel_gate(selections, work, sources, constraints))
+        shutil.rmtree(work / "venvs")  # the docs stages need only the wheels
         for selection in selections:
             _assert_source_unchanged(
                 selection.repo, sources[selection.name], originals[selection.name]
@@ -857,7 +898,7 @@ def verify_code(state: dict[str, object]) -> list[Selection]:
                 )
             actual = fingerprint(selection.repo, code_only=True)
         else:
-            temporary = Path(tempfile.mkdtemp(prefix="httk-release-batch-verify-"))
+            temporary = Path(tempfile.mkdtemp(prefix="verify-", dir=release_root()))
             try:
                 actual = fingerprint(
                     snapshot(selection, temporary / "source"), code_only=True

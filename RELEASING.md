@@ -87,11 +87,17 @@ signing key for the final publication command. The code matrix uses Python
    release tag is never moved by this workflow.
 
 The batch and gate evidence are recorded in ignored `.release-batch.json`;
-complete logs, isolated sources, environments and wheels remain in the printed
-temporary directory. Keep both until publication completes. The later commands
-use this same checkout and evidence. `RELEASE_STATE=/path/to/state.json`
-selects another local report. Starting another code check invalidates the prior
-success, even if the new selection or an early gate fails.
+complete logs, isolated sources and wheels remain in `/tmp/httk-release-tests/check`.
+Each Python version's environment is deleted once its gates pass; a failed one
+stays for inspection. Everything the stages write, including the temporary files
+of the tests they run (`TMPDIR` is `/tmp/httk-release-tests/tmp`), stays below
+`/tmp/httk-release-tests`. Each `make release-check-all` deletes that whole
+directory first, but only if it is a real directory you own; anything else there
+stops the check. Keep the directory and the report until publication completes,
+and run only one release check at a time. The later commands use this same
+checkout and evidence. `RELEASE_STATE=/path/to/state.json` selects another local
+report. Starting another code check invalidates the prior success, even if the
+new selection or an early gate fails.
 
 ## Prepare documentation
 

@@ -6,11 +6,21 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools import release_docs
+from tools import release_batch, release_docs
 
 
 class ReleaseDocsFilesTest(unittest.TestCase):
     """Exercise cache invalidation and safe snapshot/copyback primitives."""
+
+    def setUp(self) -> None:
+        """Keep the stages' work out of the real fixed directory."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        patcher = mock.patch.object(
+            release_batch, "RELEASE_ROOT", Path(temporary.name) / "release"
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_cache_reuses_final_input_but_invalidates_changed_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

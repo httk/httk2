@@ -24,6 +24,7 @@ from tools.release_batch import (
     fingerprint,
     git,
     load_state,
+    release_root,
     run,
     save_state,
     verify_code,
@@ -774,7 +775,7 @@ def build_docs(state_path: Path, base_url: str = "https://docs.httk.org") -> Non
     docs.pop("site", None)
     state["docs"] = docs
     save_state(state_path, state)
-    work = Path(tempfile.mkdtemp(prefix="httk-release-docs-"))
+    work = Path(tempfile.mkdtemp(prefix="docs-", dir=release_root()))
     try:
         selections = verify_code(state)
         wheelhouse = Path(str(state.get("wheels", ""))).resolve()
@@ -819,7 +820,7 @@ def build_aggregate_docs(
     docs["status"] = "aggregate-checking"
     docs.pop("site", None)
     save_state(state_path, state)
-    work = Path(tempfile.mkdtemp(prefix="httk-release-aggregate-docs-"))
+    work = Path(tempfile.mkdtemp(prefix="aggregate-docs-", dir=release_root()))
     try:
         selections = verify_code(state)
         if docs.get("base_url") != base_url:

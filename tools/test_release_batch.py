@@ -1,9 +1,11 @@
 """Focused Git-fixture tests for :mod:`tools.release_batch`."""
 
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +33,11 @@ class ReleaseBatchTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.modules = self.root / "modules"
         self.modules.mkdir()
+        # Never the real fixed directory, which a release check may be using.
+        self.release = self.root / "release"
+        patcher = patch.object(release_batch, "RELEASE_ROOT", self.release)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         """Remove fixture repositories."""
@@ -370,16 +377,10 @@ class ReleaseBatchTests(unittest.TestCase):
         self.assertEqual(release_batch.load_state(state_path)["status"], "failed")
 
         commands: list[list[str]] = []
-        work = self.root / "work"
-
-        def capture(
-            command: list[str], cwd: Path, env: dict[str, str], log: Path
-        ) -> None:
-            commands.append(command)
+        work = self.release / "check"
 
         with (
-            patch.object(release_batch.tempfile, "mkdtemp", return_value=str(work)),
-            patch.object(release_batch, "run", side_effect=capture),
+            patch.object(release_batch, "run", side_effect=self.capture(commands)),
             patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
         ):
             release_batch.check_batch([selection], state_path)
@@ -392,6 +393,76 @@ class ReleaseBatchTests(unittest.TestCase):
         )
         self.assertFalse(any("docs" in command for command in rendered))
         self.assertEqual(release_batch.load_state(state_path)["status"], "code-passed")
+
+    @staticmethod
+    def capture(
+        commands: list[list[str]],
+    ) -> Callable[[list[str], Path, dict[str, str], Path], None]:
+        """Return a ``run`` stand-in that records commands and makes the venvs they name."""
+
+        def run(command: list[str], cwd: Path, env: dict[str, str], log: Path) -> None:
+            commands.append(command)
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("logged\n")
+            if command[:2] == ["uv", "venv"]:
+                Path(command[-1], "bin").mkdir(parents=True)
+
+        return run
+
+    def test_a_check_replaces_the_fixed_directory_and_keeps_only_logs_and_wheels(
+        self,
+    ) -> None:
+        """The previous run's directory goes; passed lanes leave only their logs."""
+        repo = self.repo()
+        selection = release_batch.Selection(
+            "mod", repo, _git(repo, "rev-parse", "HEAD"), "1.0.0", True, "v1.0.0-rc0"
+        )
+        (self.release / "check/venvs/3.13").mkdir(parents=True)
+        (self.release / "docs-old").mkdir()
+        (self.release / "tmp/pytest-of-someone").mkdir(parents=True)
+        commands: list[list[str]] = []
+        work = self.release / "check"
+        with (
+            patch.object(release_batch, "run", side_effect=self.capture(commands)),
+            patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
+        ):
+            release_batch.check_batch([selection], self.root / "state.json", ["3.12"])
+        self.assertEqual(
+            sorted(p.name for p in self.release.iterdir()), ["check", "tmp"]
+        )
+        self.assertEqual(list((self.release / "tmp").iterdir()), [])
+        self.assertEqual(
+            sorted(p.name for p in work.iterdir()),
+            ["constraints.txt", "logs", "sources"],
+        )
+        self.assertTrue((work / "logs/3.12-mod-ci.log").is_file())
+        self.assertEqual(os.stat(self.release).st_mode & 0o777, 0o700)
+
+    def test_the_fixed_directory_is_removed_only_when_it_is_this_users_directory(
+        self,
+    ) -> None:
+        """A symlink or a file there is refused and left alone; without fresh nothing goes."""
+        kept = self.root / "kept"
+        kept.mkdir()
+        (kept / "precious").write_text("keep")
+        self.release.symlink_to(kept)
+        with self.assertRaisesRegex(ValueError, "not a directory owned by this user"):
+            release_batch.release_root(fresh=True)
+        self.assertEqual((kept / "precious").read_text(), "keep")
+        self.release.unlink()
+        self.release.write_text("a file")
+        with self.assertRaisesRegex(ValueError, "not a directory owned by this user"):
+            release_batch.release_root(fresh=True)
+        self.assertEqual(self.release.read_text(), "a file")
+        self.release.unlink()
+        self.assertEqual(release_batch.release_root(), self.release)
+        (self.release / "docs-1").mkdir()
+        release_batch.release_root()
+        self.assertTrue((self.release / "docs-1").is_dir())
+        release_batch.release_root(fresh=True)
+        self.assertEqual([p.name for p in self.release.iterdir()], ["tmp"])
+        env = release_batch.environment(self.root / "venv")
+        self.assertEqual(env["TMPDIR"], str(self.release / "tmp"))
 
     def test_python_lanes_are_a_nonempty_subset_in_matrix_order(self) -> None:
         """A narrowed matrix is a non-empty subset of the full one, in its order."""
@@ -412,17 +483,11 @@ class ReleaseBatchTests(unittest.TestCase):
             "mod", repo, _git(repo, "rev-parse", "HEAD"), "1.0.0", True, "v1.0.0-rc0"
         )
         state_path = self.root / "state.json"
-        work = self.root / "work"
+        work = self.release / "check"
         commands: list[list[str]] = []
 
-        def capture(
-            command: list[str], cwd: Path, env: dict[str, str], log: Path
-        ) -> None:
-            commands.append(command)
-
         with (
-            patch.object(release_batch.tempfile, "mkdtemp", return_value=str(work)),
-            patch.object(release_batch, "run", side_effect=capture),
+            patch.object(release_batch, "run", side_effect=self.capture(commands)),
             patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
         ):
             state = release_batch.check_batch([selection], state_path, ["3.15"])
@@ -498,7 +563,7 @@ class ReleaseBatchTests(unittest.TestCase):
 
         with patch.object(release_batch, "run", side_effect=capture):
             release_batch._wheel_gate([selection], work, {"mod": source}, constraints)
-        # No 3.12 lane ran here, so the gate made its own 3.12 build environment first.
+        # Each lane's environment is gone once it passed: the gate makes its own first.
         self.assertEqual(
             commands[0],
             ["uv", "venv", "--seed", "--python", "3.12", str(work / "venvs/3.12")],

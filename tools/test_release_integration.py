@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from tools import release_batch, release_docs
@@ -177,6 +178,12 @@ class RealBatchTests(unittest.TestCase):
         site = modules / "httk.github.io"
         self.site(site, modules, names)
         state_path = root / "state.json"
+        # The stages' fixed directory, kept apart from a real release check's.
+        release = unittest.mock.patch.object(
+            release_batch, "RELEASE_ROOT", root / "release"
+        )
+        release.start()
+        self.addCleanup(release.stop)
         selected = release_batch.select_modules(modules, names)
         state = release_batch.check_batch(selected, state_path)
         self.assertEqual(state["status"], "code-passed")
