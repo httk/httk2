@@ -47,13 +47,14 @@ recommended optional features (for example numpy-backed numerics and `spglib`
 symmetry recognition).
 
 Simulation-code support comes as separate `httk-workflow-<code>` distributions.
-VASP support is on PyPI: install it with `pip install "httk2[vasp]"` or
-`pip install httk-workflow-vasp`. The other code packages (`abinit`, `cp2k`,
-`gromacs`, `lammps`, `orca`, `phonopy`, `qe`) are not yet on PyPI; install them
-from GitHub, for example:
+Support for ABINIT, GROMACS, LAMMPS, phonopy, Quantum ESPRESSO and VASP is on
+PyPI as metapackage extras, for example `pip install "httk2[qe]"` (or
+`pip install httk-workflow-qe`); `httk2[codes]` installs all six. The CP2K and
+ORCA packages are not yet on PyPI; install them from GitHub:
 
 ```console
-pip install "httk-workflow-qe @ git+https://github.com/httk/httk-workflow-qe"
+pip install "httk-workflow-cp2k @ git+https://github.com/httk/httk-workflow-cp2k"
+pip install "httk-workflow-orca @ git+https://github.com/httk/httk-workflow-orca"
 ```
 
 *httk-workflow-phonopy* brings in *httk-workflow-vasp*.
