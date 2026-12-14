@@ -75,9 +75,22 @@ class RealBatchTests(unittest.TestCase):
             package = path / "src/httk" / name.removeprefix("httk-")
             package.mkdir(parents=True)
             (package / "__init__.py").write_text('"""A batch fixture."""\nVALUE = 42\n')
+        package_name = name.removeprefix("httk-")
         (path / "Makefile").write_text(
-            'PYTHON ?= python3\n.PHONY: ci docs\nci:\n\t$(PYTHON) -c "import httk.core; assert 6 * 7 == 42"\n'
+            'PYTHON ?= python3\n.PHONY: ci ci-all test-all docs\nci:\n\t$(PYTHON) -c "import httk.core; assert 6 * 7 == 42"\n'
+            "ci-all: ci\n"
+            f'test-all:\n\t$(PYTHON) -c "import httk.{package_name}"\n'
             "docs:\n\t$(PYTHON) -m sphinx -E -a -W --keep-going -b html docs docs/_build/html\n"
+        )
+        # What the batch check requires of a candidate and its rehearsal reads.
+        (path / "tools").mkdir()
+        shutil.copyfile(
+            Path(__file__).with_name("check_test_layout.py"),
+            path / "tools/check_test_layout.py",
+        )
+        (path / ".github/workflows").mkdir(parents=True)
+        (path / ".github/workflows/ci.yaml").write_text(
+            "jobs:\n  test:\n    steps:\n      - run: pip install -e .[dev]\n"
         )
         docs = path / "docs"
         docs.mkdir()

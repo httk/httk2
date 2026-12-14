@@ -57,11 +57,37 @@ signing key for the final publication command. The code matrix uses Python
 
    The helper snapshots the chosen commits and installs the complete batch
    together in a fresh environment for each Python version. It runs every
-   selected module's `make ci`, including modules reused from stable releases,
-   and stops at the first failure. Distribution and isolated wheel checks
+   selected module's `make ci-all` (module and integration tests), or
+   `make ci` where the Makefile has no `ci-all` target (older stable
+   releases), including modules reused from stable releases, and stops at the
+   first failure. Distribution and isolated wheel checks
    retain packaging coverage. **This phase does not build or refresh docs.**
    Incompatible dependency requirements fail resolution; unpublished members
    of this batch are supplied locally rather than deferred to another cycle.
+   Every rc0 candidate must carry a byte-identical copy of this repository's
+   `tools/check_test_layout.py`, and its Makefile must define `ci-all` and
+   `test-all`; the check refuses a missing or stale copy, or a missing target,
+   before running any gate.
+
+   After the wheel checks, a Python 3.12 rehearsal reproduces what happens
+   after publication, with the batch wheels standing in for PyPI. First, for
+   each candidate and each distinct extras set in the `pip install` lines of
+   its GitHub CI (`.github/workflows/ci.yaml`, `ci.yml` or else
+   `release.yml`), it installs the candidate alone, editable with those
+   extras, requires its candidate siblings to resolve from the batch wheels,
+   and runs `CI=true make ci`. Constraint files, extra positional
+   requirements, `if:` conditions and job-specific commands (such as database
+   jobs running pytest directly) are not reproduced. Then it installs every
+   module's wheel non-editable with its `dev` and `ci` extras in one
+   environment and runs each module's `make test-all` against it from its
+   snapshot; a stable release without `test-all` is skipped with a note. The
+   snapshot keeps `src/` for tests that check repository sources (such as
+   generated-code currency and vendored definitions); an import probe first
+   proves the package itself resolves to site-packages. The batch state
+   records `rehearsal: passed`, which the later stages require.
+   `TEST_TIMEOUT_SECONDS`, `EXTENDED_TEST_TIMEOUT_SECONDS`,
+   `HTTK_TEST_MAX_RSS_GB` and `HTTK_TEST_MAX_PSS_GB`, when set, are passed
+   through to the rehearsal's `make ci` and `make test-all`.
 
    To rerun only some Python versions, for example after a fix that cannot
    affect the others, name them:
@@ -157,7 +183,9 @@ After committing and pushing the verified module and aggregate changes:
 make release-merge-tag-and-push-main
 ```
 
-The helper preflights the complete batch before publishing any member. It
+Each invocation publishes one release group: the first group with a member
+not yet recorded as published with its final tag on `origin`. The helper
+preflights the complete batch before publishing any member. It
 requires unchanged code and docs, clean working trees, pushed candidate
 branches, consistent aggregate gitlinks, and a fast-forward from each
 module's `main` to its verified `develop` commit (or, in main-only
@@ -174,6 +202,15 @@ metapackage and the aggregate site's release tags are left alone. Those
 repositories can be released separately when desired; aggregate preparation
 does not choose a new site version.
 
+Before any ref of a group changes, each of its unpublished candidates' GitHub
+CI legs (as in the rehearsal) runs once more on Python 3.12 from a snapshot of
+the commit to be tagged, now with every dependency installed from PyPI under the
+batch's exact version constraints and no local wheels (`uv pip install
+--refresh`, so no stale index cache). If that install fails, usually the
+previous group is not on PyPI yet: publish its GitHub releases, wait, and
+rerun; the message names the install log under
+`/tmp/httk-release-tests/publish-ci/logs/`.
+
 The documentation and publication commands print release groups, for example:
 
 ```text
@@ -188,9 +225,10 @@ httk-analyse v2.3.4
 httk-serve v2.3.4
 ```
 
-Create the GitHub releases for a group together. Wait until its packages are
-available on PyPI and its versioned documentation has deployed before releasing
-the next group. Runtime docs deployment starts on **published GitHub releases**,
+Create the GitHub releases for the group just published together. Wait until
+its packages are available on PyPI and its versioned documentation has deployed,
+then rerun `make release-merge-tag-and-push-main` for the next group. Once every
+group is published the command says so and changes nothing. Runtime docs deployment starts on **published GitHub releases**,
 so pushing the batch's final tags does not try to install unpublished siblings.
 GitHub's package release gates and strict docs builds remain in place.
 
@@ -204,6 +242,30 @@ Browser and live database acceptance remain separate where required. Optional
 skips in a module's CI are visible in the logs; a successful batch is not a
 claim that unconfigured external services were tested.
 
+## Final check
+
+Before releasing the metapackage, run:
+
+```console
+make release-final-check
+```
+
+It installs the metapackage from this release checkout with its `codes`
+extra, the modules it requires from PyPI, and each checked module's `dev` and
+`ci` extras from PyPI, into one fresh Python 3.12 environment (no local wheels
+or editable module installs). It then runs every module's `make test-all`
+from a snapshot of its local `vX.Y.Z` tag for the installed version against
+that environment, and prints each installed module as `name==version`.
+Modules whose tag has no `test-all` target are skipped with a note. `CI` and
+`HTTK_TEST_*` variables are passed through, as are `TEST_TIMEOUT_SECONDS` and
+`EXTENDED_TEST_TIMEOUT_SECONDS` to `make test-all`.
+`FINAL_CHECK_MODULES="httk-core httk-store"` limits the check, including the
+extras installed, to those modules. It does not use or change the batch state.
+
+The metapackage's dependency floors should name this batch's versions before
+the metapackage is tagged; otherwise the check (and `full-suite.yml`) tests
+whatever is newest on PyPI, which the printed versions show.
+
 ## Release the metapackage separately
 
 Once its dependencies are published, install the release tools and check the
@@ -215,9 +277,20 @@ make release-prepare VERSION=v2.1.3
 ```
 
 Use its actual `project.version`. This builds an sdist and wheel and runs
-strict package-metadata checks. Commit and tag the intended version, push it,
+strict package-metadata checks. Run `make release-final-check` locally first
+(see [Final check](#final-check)). Commit and tag the intended version, push it,
 and publish its matching GitHub release. The existing release workflow verifies
 the tag/version match and uploads through PyPI Trusted Publishing.
+
+The GitHub release also runs `full-suite.yml`: one job per published module,
+each installing the metapackage from the release checkout with its `codes`
+extra, the modules from PyPI, and only that job's module's `dev` and `ci`
+extras, then running that module's `test-all` (the final check with
+`FINAL_CHECK_MODULES` set to that module; a local `make release-final-check`
+installs every module's extras). The metapackage is uploaded to PyPI only when
+every job passes. To retry after a flaky or since-fixed failure, open the run
+under Actions and choose "Re-run failed jobs"; the upload follows once all jobs
+pass. Modules already on PyPI stay published whatever happens to this run.
 
 ## One-time setup
 

@@ -5,6 +5,7 @@ Candidates developed on ``develop`` fast-forward ``main``; main-only candidates
 """
 
 import re
+import shutil
 import subprocess
 import tomllib
 from collections.abc import Iterable
@@ -13,11 +14,18 @@ from pathlib import Path
 
 from tools.release_batch import (
     Selection,
+    _constraint_lines,
+    ci_legs,
     development_branch,
+    environment,
     fingerprint,
     git,
+    limit_overrides,
     load_state,
+    release_root,
+    run,
     save_state,
+    snapshot,
     verify_code,
 )
 
@@ -512,13 +520,109 @@ def print_release_groups(selections: Iterable[Selection]) -> None:
         print("   Wait for PyPI and versioned documentation before the next group.")
 
 
+def _pypi_ci(
+    plan: PublicationPlan, selections: list[Selection], root: Path
+) -> list[str]:
+    """Run a candidate's GitHub CI legs with every dependency resolved from PyPI.
+
+    :param plan: Preflighted candidate; its exact ``head`` is snapshotted.
+    :param selections: The batch, whose exact constraints the install uses.
+    :param root: The ``publish-ci`` work directory.
+    :return: The CI legs (extras sets) that passed.
+    :raises PublicationError: If the install fails (typically dependencies not yet
+        on PyPI) or a batch member was installed from a local file.
+    :raises subprocess.CalledProcessError: If another command fails.
+    """
+    selection = plan.selection
+    name = selection.name
+    source = root / name
+    if source.exists():
+        shutil.rmtree(source)
+    snapshot(
+        Selection(
+            name, selection.repo, plan.head, selection.version, True, selection.tag
+        ),
+        source,
+    )
+    constraints = root / "constraints.txt"
+    constraints.write_text(_constraint_lines(selections))
+    members = {_normalise_name(member.name) for member in selections}
+    legs = ci_legs(source)
+    for number, leg in enumerate(legs, 1):
+        stem = root / f"logs/{name}-{number}"
+        venv = root / f"venvs/{name}-{number}"
+        if venv.exists():
+            shutil.rmtree(venv)
+        python = str(venv / "bin/python")
+        env = environment(venv)
+        run(
+            ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
+            root,
+            env,
+            Path(f"{stem}-venv.log"),
+        )
+        install = Path(f"{stem}-install.log")
+        try:
+            run(
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--refresh",
+                    "--python",
+                    python,
+                    "--constraint",
+                    str(constraints),
+                    "-e",
+                    f"{source}[{leg}]",
+                ],
+                root,
+                env,
+                install,
+            )
+        except subprocess.CalledProcessError as error:
+            raise PublicationError(
+                f"{name}: installing from PyPI failed (dependencies may not yet be on "
+                f"PyPI, or another resolution or network error); see {install}. If the "
+                "previous group is not on PyPI yet, publish its GitHub releases, wait, "
+                "then rerun"
+            ) from error
+        freeze = Path(f"{stem}-freeze.log")
+        run(["uv", "pip", "freeze", "--python", python], root, env, freeze)
+        for line in freeze.read_text().splitlines():
+            member, at, url = line.strip().partition(" @ ")
+            member = _normalise_name(member)
+            if (
+                at
+                and url.strip().startswith("file://")
+                and member in members
+                and member != _normalise_name(name)
+            ):
+                raise PublicationError(
+                    f"{name} leg {leg}: {member} was installed from {url.strip()}, "
+                    "not from PyPI"
+                )
+        run(
+            ["make", "ci", f"PYTHON={python}"],
+            source,
+            {**env, "CI": "true", **limit_overrides()},
+            Path(f"{stem}-ci.log"),
+        )
+        shutil.rmtree(venv)
+    return legs
+
+
 def publish(state_path: Path, user_name: str, user_email: str) -> None:
-    """Preflight then publish all verified candidates with final signed tags.
+    """Preflight then publish the next unpublished release group with signed tags.
+
+    Each invocation publishes one dependency-ordered group, after running each of
+    its unpublished candidates' GitHub CI legs with dependencies from PyPI.
 
     :param state_path: Saved batch-release state.
     :param user_name: Git identity name used for final tag signatures.
     :param user_email: Git identity email used for final tag signatures.
-    :raises PublicationError: If any precondition is unsafe or incomplete.
+    :raises PublicationError: If any precondition is unsafe or incomplete, or a
+        group's dependencies are not yet installable from PyPI.
     """
 
     state = load_state(state_path)
@@ -538,10 +642,46 @@ def publish(state_path: Path, user_name: str, user_email: str) -> None:
     progress = state.setdefault("publication", {})
     if not isinstance(progress, dict):
         raise PublicationError("publication progress is malformed")
-    for group in groups:
-        for name in group:
-            plan = next(plan for plan in plans if plan.selection.name == name)
-            _publish_one(plan, user_name, user_email)
-            progress[name] = {"commit": plan.head, "tag": f"v{plan.selection.version}"}
+    by_name = {plan.selection.name: plan for plan in plans}
+
+    def published(name: str) -> bool:
+        plan = by_name[name]
+        record = progress.get(name)
+        return (
+            isinstance(record, dict)
+            and record.get("tag") == f"v{plan.selection.version}"
+            and plan.remote_tag is not None
+        )
+
+    current = next((group for group in groups if not all(map(published, group))), None)
+    if current is None:
+        print(
+            "== Every release group is published. Next: make release-final-check, "
+            "then release the httk2 metapackage."
+        )
+        return
+    root = release_root() / "publish-ci"
+    root.mkdir(exist_ok=True)
+    ci_records = state.setdefault("publication_ci", {})
+    if not isinstance(ci_records, dict):
+        raise PublicationError("publication CI evidence is malformed")
+    for name in current:
+        if not published(name):
+            plan = by_name[name]
+            legs = _pypi_ci(plan, selections, root)
+            ci_records[name] = {"commit": plan.head, "legs": legs}
             save_state(state_path, state)
+    for name in current:
+        plan = by_name[name]
+        _publish_one(plan, user_name, user_email)
+        progress[name] = {"commit": plan.head, "tag": f"v{plan.selection.version}"}
+        save_state(state_path, state)
+    print(f"== Published group {groups.index(current) + 1}:")
+    for name in current:
+        print(f"   {name}: v{by_name[name].selection.version}")
+    print(
+        "Create these GitHub releases now; when their packages are on PyPI (and their "
+        "versioned docs have deployed), rerun make release-merge-tag-and-push-main "
+        "for the next group."
+    )
     print_release_groups(selections)

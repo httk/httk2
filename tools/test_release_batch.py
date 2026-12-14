@@ -1,12 +1,16 @@
 """Focused Git-fixture tests for :mod:`tools.release_batch`."""
 
+import contextlib
 import importlib.util
+import io
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -53,7 +57,11 @@ class ReleaseBatchTests(unittest.TestCase):
         self.write_project(repo, name, version)
         (repo / "src" / "httk" / name.replace("-", "_")).mkdir(parents=True)
         (repo / "src" / "httk" / name.replace("-", "_") / "__init__.py").write_text("")
-        (repo / "Makefile").write_text("ci:\n\t@true\n")
+        (repo / "Makefile").write_text("ci:\n\t@true\nci-all: ci\ntest-all:\n\t@true\n")
+        (repo / "tools").mkdir()
+        (repo / "tools/check_test_layout.py").write_bytes(
+            release_batch._CHECKER.read_bytes()
+        )
         _git(repo, "add", ".")
         _git(repo, "commit", "-m", "initial")
         return repo
@@ -158,6 +166,7 @@ class ReleaseBatchTests(unittest.TestCase):
         state = {
             "schema": 1,
             "status": "code-passed",
+            "rehearsal": "passed",
             "work": str(self.root),
             "selections": [
                 {
@@ -291,6 +300,7 @@ class ReleaseBatchTests(unittest.TestCase):
         state = {
             "schema": 1,
             "status": "code-passed",
+            "rehearsal": "passed",
             "work": str(self.root),
             "selections": [
                 {
@@ -310,6 +320,8 @@ class ReleaseBatchTests(unittest.TestCase):
         (repo / "docs" / "note.rst").write_text("note\n")
         self.commit(repo, "docs only")
         self.assertEqual(release_batch.verify_code(state)[0].commit, candidate)
+        with self.assertRaisesRegex(ValueError, "no passed rehearsal"):
+            release_batch.verify_code({**state, "rehearsal": None})
         _git(repo, "tag", "-f", "v1.0.0-rc0")
         with self.assertRaisesRegex(ValueError, "moved"):
             release_batch.verify_code(state)
@@ -382,17 +394,23 @@ class ReleaseBatchTests(unittest.TestCase):
         with (
             patch.object(release_batch, "run", side_effect=self.capture(commands)),
             patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
+            patch.object(release_batch, "_rehearse_ci") as rehearse_ci,
+            patch.object(release_batch, "_rehearse_final") as rehearse_final,
         ):
             release_batch.check_batch([selection], state_path)
         rendered = [" ".join(command) for command in commands]
         self.assertTrue(
-            any(command.startswith("make ci PYTHON=") for command in rendered)
+            any(command.startswith("make ci-all PYTHON=") for command in rendered)
         )
         self.assertTrue(
             any("uv pip install" in command and "-e" in command for command in rendered)
         )
         self.assertFalse(any("docs" in command for command in rendered))
         self.assertEqual(release_batch.load_state(state_path)["status"], "code-passed")
+        self.assertEqual(release_batch.load_state(state_path)["rehearsal"], "passed")
+        for rehearsal in (rehearse_ci, rehearse_final):
+            rehearsal.assert_called_once()
+            self.assertEqual(rehearsal.call_args.args[-1], work / "wheels")
 
     @staticmethod
     def capture(
@@ -425,6 +443,8 @@ class ReleaseBatchTests(unittest.TestCase):
         with (
             patch.object(release_batch, "run", side_effect=self.capture(commands)),
             patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
+            patch.object(release_batch, "_rehearse_ci"),
+            patch.object(release_batch, "_rehearse_final"),
         ):
             release_batch.check_batch([selection], self.root / "state.json", ["3.12"])
         self.assertEqual(
@@ -489,6 +509,8 @@ class ReleaseBatchTests(unittest.TestCase):
         with (
             patch.object(release_batch, "run", side_effect=self.capture(commands)),
             patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
+            patch.object(release_batch, "_rehearse_ci"),
+            patch.object(release_batch, "_rehearse_final"),
         ):
             state = release_batch.check_batch([selection], state_path, ["3.15"])
         venvs = [command[4] for command in commands if command[:2] == ["uv", "venv"]]
@@ -582,6 +604,510 @@ class ReleaseBatchTests(unittest.TestCase):
             if command[1:3] == ["-c", "import httk.serve"]
         )
         self.assertEqual(imports[-1], "import httk.serve")
+
+    def workflow(self, source: Path, name: str, text: str) -> None:
+        """Write a GitHub workflow file into a source tree."""
+        (source / ".github/workflows").mkdir(parents=True, exist_ok=True)
+        (source / ".github/workflows" / name).write_text(text)
+
+    def test_ci_legs_read_the_real_install_line_shapes(self) -> None:
+        """Matrix, repeated, constrained, extended and release-only installs all parse."""
+        shapes = {
+            "httk-analyse": (
+                "ci.yaml",
+                (
+                    "    strategy:\n      matrix:\n"
+                    "        extras: [dev, 'dev,ci,default', 'dev,crysviz']\n"
+                    "      - run: |\n          python -m pip install --upgrade pip\n"
+                    "          pip install -e '.[${{ matrix.extras }}]'\n"
+                ),
+                ["dev", "dev,ci,default", "dev,crysviz"],
+            ),
+            "httk-store": (
+                "ci.yaml",
+                (
+                    "          pip install -e .[dev,ci]\n"
+                    '        run: pip install -e ".[dev,ci]"\n'
+                    '        run: pip install -c constraints/clickhouse-p5.txt -e ".[dev,ci]"\n'
+                    '        run: pip install -e ".[ci, dev]"\n'
+                ),
+                ["dev,ci"],
+            ),
+            "httk-serve": (
+                "ci.yml",
+                (
+                    "      - run: pip install -e .[dev,ci]\n"
+                    '        run: pip install -e ".[dev,ci]" "httk-store[postgresql]"\n'
+                ),
+                ["dev,ci"],
+            ),
+            "httk-workflow-vasp": (
+                "release.yml",
+                (
+                    '        run: python -m pip install -e ".[dev,ci,docs,release]"\n'
+                    "          /tmp/wheel-test/bin/python -m pip install dist/*.whl\n"
+                ),
+                ["dev,ci,docs,release"],
+            ),
+        }
+        for name, (filename, text, legs) in shapes.items():
+            with self.subTest(name=name):
+                source = self.root / name
+                self.workflow(source, filename, text)
+                self.assertEqual(release_batch.ci_legs(source), legs)
+        source = self.root / "httk-serve"
+        self.workflow(source, "ci.yaml", "      - run: pip install -e .\n")
+        with self.assertRaisesRegex(
+            ValueError, "httk-serve: no CI install line found in .*ci.yaml"
+        ):
+            release_batch.ci_legs(source)
+        with self.assertRaisesRegex(ValueError, "no CI install line found in"):
+            release_batch.ci_legs(self.root / "nothing")
+
+    def test_code_matrix_runs_ci_all_and_ci_only_for_older_stable_tags(self) -> None:
+        """Candidates run ci-all in the matrix; a stable tag without it keeps ci."""
+        candidate = self.repo()
+        stable = self.repo("old")
+        (stable / "Makefile").write_text("ci:\n\t@true\nci-all := ignored\n")
+        self.assertFalse(release_batch._has_target(stable, "ci-all"))
+        (stable / "Makefile").write_text("ci:\n\t@true\nci-all : ci\n")
+        self.assertTrue(release_batch._has_target(stable, "ci-all"))
+        (stable / "Makefile").write_text("ci:\n\t@true\n")
+        selections = [
+            release_batch.Selection(
+                "mod",
+                candidate,
+                _git(candidate, "rev-parse", "HEAD"),
+                "1.0.0",
+                True,
+                "v1.0.0-rc0",
+            ),
+            release_batch.Selection(
+                "old", stable, self.commit(stable, "unsplit"), "1.0.0", False, "v1.0.0"
+            ),
+        ]
+        calls: list[tuple[list[str], Path]] = []
+        record = self.capture([])
+
+        def run(command: list[str], cwd: Path, env: dict[str, str], log: Path) -> None:
+            calls.append((command, cwd))
+            record(command, cwd, env, log)
+
+        work = self.release / "check"
+        with (
+            patch.object(release_batch, "run", side_effect=run),
+            patch.object(release_batch, "_wheel_gate", return_value=work / "wheels"),
+            patch.object(release_batch, "_rehearse_ci"),
+            patch.object(release_batch, "_rehearse_final"),
+        ):
+            release_batch.check_batch(selections, self.root / "state.json", ["3.12"])
+        python = work / "venvs/3.12/bin/python"
+        self.assertEqual(
+            [(command[1], cwd.name) for command, cwd in calls if command[0] == "make"],
+            [("ci-all", "mod"), ("ci", "old")],
+        )
+        self.assertTrue((work / "logs/3.12-mod-ci.log").is_file())
+        self.assertIn(["make", "ci", f"PYTHON={python}"], [c for c, _ in calls])
+
+    def test_candidates_without_ci_all_or_test_all_are_refused_first(self) -> None:
+        """A candidate lacking a uniform target fails before any gate; stables pass."""
+        repo = self.repo()
+        (repo / "Makefile").write_text("ci:\n\t@true\nci-all: ci\ntest-all := x\n")
+        commit = self.commit(repo, "unsplit")
+        commands: list[list[str]] = []
+        with (
+            patch.object(release_batch, "run", side_effect=self.capture(commands)),
+            self.assertRaisesRegex(
+                ValueError,
+                "^mod: candidate Makefile has no test-all target; split its tests",
+            ),
+        ):
+            release_batch.check_batch(
+                [release_batch.Selection("mod", repo, commit, "1.0.0", True, "v1-rc0")],
+                self.root / "state.json",
+            )
+        self.assertEqual(commands, [])
+        (repo / "Makefile").write_text("ci:\n\t@true\n")
+        sources = {"mod": repo}
+        with self.assertRaisesRegex(ValueError, "no ci-all or test-all target"):
+            release_batch._check_targets(
+                [release_batch.Selection("mod", repo, commit, "1.0.0", True, "t")],
+                sources,
+            )
+        release_batch._check_targets(
+            [release_batch.Selection("mod", repo, commit, "1.0.0", False, "t")],
+            sources,
+        )
+
+    def test_candidates_must_carry_the_identical_checker(self) -> None:
+        """Candidates need a byte-identical checker copy; stable selections are exempt."""
+        master = release_batch._CHECKER.read_bytes()
+        sources = {}
+        for name, content in (
+            ("same", master),
+            ("differs", master + b"\n"),
+            ("missing", None),
+        ):
+            sources[name] = self.root / name
+            (sources[name] / "tools").mkdir(parents=True)
+            if content is not None:
+                (sources[name] / "tools/check_test_layout.py").write_bytes(content)
+
+        def selection(name: str, candidate: bool) -> Any:
+            return release_batch.Selection(
+                name, self.root, "c", "1.0.0", candidate, "v1.0.0"
+            )
+
+        release_batch._check_checker(
+            [
+                selection("same", True),
+                selection("differs", False),
+                selection("missing", False),
+            ],
+            sources,
+        )
+        for name in ("differs", "missing"):
+            with self.assertRaisesRegex(
+                ValueError,
+                f"^{name}: tools/check_test_layout.py is missing or differs from "
+                "httk2's copy; copy httk2/tools/check_test_layout.py",
+            ):
+                release_batch._check_checker([selection(name, True)], sources)
+        repo = self.repo()
+        (repo / "tools/check_test_layout.py").write_text("stale\n")
+        commit = self.commit(repo, "stale checker")
+        commands: list[list[str]] = []
+        with (
+            patch.object(release_batch, "run", side_effect=self.capture(commands)),
+            self.assertRaisesRegex(ValueError, "^mod: tools/check_test_layout.py"),
+        ):
+            release_batch.check_batch(
+                [
+                    release_batch.Selection(
+                        "mod", repo, commit, "1.0.0", True, "v1.0.0-rc0"
+                    )
+                ],
+                self.root / "state.json",
+            )
+        self.assertEqual(commands, [])
+
+    def rehearsal_batch(
+        self,
+    ) -> tuple[Path, Path, Path, dict[str, Path], list[Any]]:
+        """Create rehearsal work, wheels and sources: two candidates and a stable."""
+        work = self.root / "work"
+        wheels = work / "wheels"
+        wheels.mkdir(parents=True)
+        constraints = work / "constraints.txt"
+        constraints.write_text("")
+        sources = {}
+        for name in ("httk-core", "httk-workflow-vasp", "httk-old"):
+            sources[name] = self.root / "sources" / name
+            sources[name].mkdir(parents=True)
+            (sources[name] / "pyproject.toml").write_text(
+                f"[project]\nname = '{name}'\nversion = '1.0.0'\n"
+                "[project.optional-dependencies]\ndev = []\nci = []\ndefault = []\n"
+            )
+            (sources[name] / "Makefile").write_text("ci:\n\t@true\n")
+        self.workflow(
+            sources["httk-workflow-vasp"],
+            "ci.yaml",
+            '        extras: [dev, "dev,ci"]\n'
+            "          pip install -e '.[${{ matrix.extras }}]'\n",
+        )
+        for name, roots in (
+            ("httk-core", '"httk/core"'),
+            ("httk-workflow-vasp", '"httk/codes", "httk/codes/vasp"'),
+        ):
+            package = sources[name] / "src" / roots.split('"')[-2]
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("")
+            (sources[name] / "docs").mkdir()
+            (sources[name] / "docs/versioning.toml").write_text(
+                f"[site]\nimport-roots = [{roots}]\n"
+            )
+        selections = [
+            release_batch.Selection(name, self.root, "c", "1.0.0", candidate, tag)
+            for name, candidate, tag in (
+                ("httk-core", True, "v1.0.0-rc0"),
+                ("httk-workflow-vasp", True, "v1.0.0-rc0"),
+                ("httk-old", False, "v0.9.0"),
+            )
+        ]
+        return work, wheels, constraints, sources, selections
+
+    @staticmethod
+    def rehearsal_run(
+        calls: list[tuple[list[str], Path, dict[str, str], Path]],
+        freeze: str,
+        imported: str = "{purelib}/httk/mod/__init__.py",
+    ) -> Callable[[list[str], Path, dict[str, str], Path], None]:
+        """Return a ``run`` stand-in writing fake venvs, freeze and probe output."""
+
+        def run(command: list[str], cwd: Path, env: dict[str, str], log: Path) -> None:
+            calls.append((command, cwd, env, log))
+            log.parent.mkdir(parents=True, exist_ok=True)
+            output = "logged\n"
+            venv = Path(env["VIRTUAL_ENV"])
+            purelib = venv / "lib/python3.12/site-packages"
+            if command[:2] == ["uv", "venv"]:
+                Path(command[-1], "bin").mkdir(parents=True)
+            elif command[:3] == ["uv", "pip", "freeze"]:
+                output = freeze
+            elif "sysconfig" in command[-1]:
+                output = f"a warning\n{release_batch._PROBE}{purelib}\ntrailing noise\n"
+            elif command[-1].startswith("import "):
+                probed = imported.format(purelib=purelib)
+                output = f"{release_batch._PROBE}{probed}\nan atexit warning\n"
+            log.write_text(output)
+
+        return run
+
+    def test_ci_rehearsal_installs_each_candidate_leg_against_the_batch_wheels(
+        self,
+    ) -> None:
+        """Each leg: own venv, editable source with batch wheels, freeze, CI make ci."""
+        work, wheels, constraints, sources, selections = self.rehearsal_batch()
+        self.workflow(
+            sources["httk-core"], "release.yml", 'pip install -e ".[dev,ci]"\n'
+        )
+        freeze = (
+            f"httk_core @ file://{wheels}/httk_core-1.0.0-py3-none-any.whl\n"
+            "-e file:///somewhere/the-source\n"
+            "httk-workflow-vasp @ "
+            f"file://{wheels}/httk_workflow_vasp-1.0.0-py3-none-any.whl\n"
+            "httk-old==0.9.0\nnumpy==2.0.0\n"
+        )
+        calls: list[tuple[list[str], Path, dict[str, str], Path]] = []
+        with patch.object(
+            release_batch, "run", side_effect=self.rehearsal_run(calls, freeze)
+        ):
+            release_batch._rehearse_ci(selections, work, sources, constraints, wheels)
+        vasp = [call for call in calls if "httk-workflow-vasp-" in str(call[3])]
+        self.assertEqual(len(calls), 12)  # httk-old is stable: not rehearsed
+        source = sources["httk-workflow-vasp"]
+        for number, leg in ((1, "dev"), (2, "dev,ci")):
+            venv = work / f"venvs/rehearsal-httk-workflow-vasp-{number}"
+            python = str(venv / "bin/python")
+            logs = work / f"logs/rehearsal/httk-workflow-vasp-{number}"
+            steps = vasp[4 * (number - 1) : 4 * number]
+            self.assertEqual(
+                [(command, log) for command, _cwd, _env, log in steps],
+                [
+                    (
+                        ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
+                        Path(f"{logs}-venv.log"),
+                    ),
+                    (
+                        [
+                            "uv",
+                            "pip",
+                            "install",
+                            "--python",
+                            python,
+                            "--find-links",
+                            str(wheels),
+                            "--constraint",
+                            str(constraints),
+                            "-e",
+                            f"{source}[{leg}]",
+                        ],
+                        Path(f"{logs}-install.log"),
+                    ),
+                    (
+                        ["uv", "pip", "freeze", "--python", python],
+                        Path(f"{logs}-freeze.log"),
+                    ),
+                    (["make", "ci", f"PYTHON={python}"], Path(f"{logs}-ci.log")),
+                ],
+            )
+            _command, cwd, env, _log = steps[3]
+            self.assertEqual(
+                (cwd, env["CI"], env["VIRTUAL_ENV"]), (source, "true", str(venv))
+            )
+            self.assertNotIn("CI", steps[1][2])
+            self.assertFalse(venv.exists())
+
+        calls.clear()
+        with (
+            patch.object(
+                release_batch,
+                "run",
+                side_effect=self.rehearsal_run(
+                    calls, freeze.replace("httk_core @ file://", "httk_core @ https://")
+                ),
+            ),
+            self.assertRaisesRegex(
+                ValueError,
+                "httk-workflow-vasp leg dev: httk-core did not resolve from the batch wheels",
+            ),
+        ):
+            release_batch._rehearse_ci(selections, work, sources, constraints, wheels)
+        # httk-core's own rehearsal ignores its own line; httk-workflow-vasp's fails.
+        self.assertEqual(
+            [log.name for command, _cwd, _env, log in calls if command[0] == "make"],
+            ["httk-core-1-ci.log"],
+        )
+
+        calls.clear()
+        with (
+            patch.object(
+                release_batch,
+                "run",
+                side_effect=self.rehearsal_run(
+                    calls, "httk-core==1.0.0\nhttk-workflow-vasp==1.0.0\n"
+                ),
+            ),
+            self.assertRaisesRegex(
+                ValueError,
+                "^httk-core leg dev,ci: httk-workflow-vasp did not resolve from the "
+                "batch wheels$",
+            ),
+        ):
+            release_batch._rehearse_ci(selections, work, sources, constraints, wheels)
+
+    def test_find_links_freeze_form_is_accepted_only_for_the_batch_wheel(
+        self,
+    ) -> None:
+        """uv freezes a --find-links wheel as name==version: the batch wheel must exist."""
+        work, wheels, _constraints, _sources, selections = self.rehearsal_batch()
+        freeze = work / "freeze.log"
+        freeze.write_text("httk_core==1.0.0\n")
+        with self.assertRaisesRegex(ValueError, "httk-core did not resolve"):
+            release_batch._assert_from_wheels(selections, freeze, wheels, "x")
+        (wheels / "httk_core-1.0.0-py3-none-any.whl").write_bytes(b"wheel")
+        release_batch._assert_from_wheels(selections, freeze, wheels, "x")
+        with self.assertRaisesRegex(
+            ValueError, "^x: httk-workflow-vasp did not resolve"
+        ):
+            release_batch._assert_from_wheels(
+                selections, freeze, wheels, "x", required=True
+            )
+        freeze.write_text("httk-core==1.0.1\n")
+        with self.assertRaisesRegex(ValueError, "httk-core did not resolve"):
+            release_batch._assert_from_wheels(selections, freeze, wheels, "x")
+
+    def test_final_rehearsal_runs_test_all_against_installed_wheels(self) -> None:
+        """One wheel venv; each module imports from it, then runs make test-all."""
+        work, wheels, constraints, sources, selections = self.rehearsal_batch()
+        for name in ("httk-core", "httk-workflow-vasp"):
+            (sources[name] / "Makefile").write_text(
+                "ci:\n\t@true\ntest-all:\n\t@true\n"
+            )
+        freeze = (
+            f"httk-core @ file://{wheels}/httk_core-1.0.0-py3-none-any.whl\n"
+            f"httk-workflow-vasp @ file://{wheels}/httk_workflow_vasp-1.0.0-py3-none-any.whl\n"
+            "httk-old==0.9.0\n"
+        )
+        calls: list[tuple[list[str], Path, dict[str, str], Path]] = []
+        printed = io.StringIO()
+        overrides = {"TEST_TIMEOUT_SECONDS": "900", "HTTK_FOO": "x"}
+        with (
+            patch.object(
+                release_batch, "run", side_effect=self.rehearsal_run(calls, freeze)
+            ),
+            patch.dict(os.environ, overrides),
+            contextlib.redirect_stdout(printed),
+        ):
+            release_batch._rehearse_final(
+                selections, work, sources, constraints, wheels
+            )
+        venv = work / "venvs/rehearsal-final"
+        python = str(venv / "bin/python")
+        commands = [command for command, *_ in calls]
+        self.assertEqual(
+            commands[1],
+            [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--find-links",
+                str(wheels),
+                "--constraint",
+                str(constraints),
+                "httk-core[dev,ci]",
+                "httk-workflow-vasp[dev,ci]",
+                "httk-old[dev,ci]",
+            ],
+        )
+        probe = release_batch._PROBE
+        self.assertIn(
+            f"import httk.core; print('{probe}' + httk.core.__file__)", commands[4]
+        )
+        self.assertIn(
+            f"import httk.codes.vasp; print('{probe}' + httk.codes.vasp.__file__)",
+            commands[6],
+        )
+        test_all = ["make", "test-all", "TEST_PYTHONPATH=", f"PYTHON={python}"]
+        for command, _cwd, env, _log in calls:
+            self.assertNotIn("HTTK_FOO", env)
+            if command == test_all:
+                self.assertEqual(env["TEST_TIMEOUT_SECONDS"], "900")
+            else:
+                self.assertNotIn("TEST_TIMEOUT_SECONDS", env)
+        self.assertEqual(
+            [
+                (cwd, log.name)
+                for command, cwd, _env, log in calls
+                if command == test_all
+            ],
+            [
+                (sources["httk-core"], "final-httk-core-test-all.log"),
+                (
+                    sources["httk-workflow-vasp"],
+                    "final-httk-workflow-vasp-test-all.log",
+                ),
+            ],
+        )
+        self.assertIn(
+            "httk-old: no test-all target at v0.9.0; not part of the final rehearsal",
+            printed.getvalue(),
+        )
+        self.assertFalse(venv.exists())
+        self.assertTrue((work / "logs/rehearsal/final-freeze.log").is_file())
+        serve = self.root / "httk-serve"
+        (serve / "src/httk/serve/web").mkdir(parents=True)
+        (serve / "src/httk/serve/web/__init__.py").write_text("")
+        (serve / "docs").mkdir()
+        (serve / "docs/versioning.toml").write_text(
+            '[site]\nimport-roots = ["httk/serve", "httk/serve/web"]\n'
+        )
+        # The first documented root that is a regular package, not a namespace.
+        self.assertEqual(release_batch._import_root(serve), "httk.serve.web")
+
+        for case, imported, freeze_text, message in (
+            (
+                "snapshot import",
+                f"{sources['httk-core']}/src/httk/core/__init__.py",
+                freeze,
+                "httk-core: httk.core imports from .*/sources/httk-core/src",
+            ),
+            (
+                "candidate missing from wheels",
+                "{purelib}/httk/core/__init__.py",
+                freeze.splitlines()[0],
+                "final rehearsal: httk-workflow-vasp did not resolve from the batch wheels",
+            ),
+        ):
+            with (
+                self.subTest(case=case),
+                patch.object(
+                    release_batch,
+                    "run",
+                    side_effect=self.rehearsal_run([], freeze_text, imported),
+                ),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                shutil.rmtree(work / "venvs")
+                release_batch._rehearse_final(
+                    selections, work, sources, constraints, wheels
+                )
+        log = work / "probe.log"
+        log.write_text("only a warning\n")
+        with self.assertRaisesRegex(ValueError, "^no HTTK-PROBE-PATH: line in "):
+            release_batch._probed(log)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,18 @@ def main() -> int:
     )
     publish.add_argument("--user-name", required=True)
     publish.add_argument("--user-email", required=True)
+    final = commands.add_parser(
+        "final-check",
+        help="Test every module against the PyPI-installed metapackage.",
+    )
+    final.add_argument("--metapackage", type=Path, default=Path("."))
+    final.add_argument("--modules-dir", type=Path, default=Path("modules"))
+    final.add_argument(
+        "--modules",
+        nargs="*",
+        metavar="NAME",
+        help="Modules to check (default: every installed httk distribution).",
+    )
     args = parser.parse_args()
     state_path = args.state.resolve()
     try:
@@ -60,6 +72,12 @@ def main() -> int:
             from tools.release_docs import build_aggregate_docs
 
             build_aggregate_docs(state_path, args.site.resolve(), args.base_url)
+        elif args.command == "final-check":
+            from tools.release_final import final_check
+
+            final_check(
+                args.metapackage.resolve(), args.modules_dir.resolve(), args.modules
+            )
         else:
             from tools.release_publish import publish
 

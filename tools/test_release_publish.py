@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import release_publish
+from tools import release_batch, release_publish
 from tools.release_batch import Selection, development_branch, fingerprint, git
 
 
@@ -29,6 +29,31 @@ class PublicationFixture(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.modules: list[Selection] = []
         self.module_repos: dict[str, Path] = {}
+        # Never the real fixed directory, which a release check may be using.
+        root = patch.object(release_batch, "RELEASE_ROOT", self.root / "release")
+        root.start()
+        self.addCleanup(root.stop)
+        self.events: list[tuple[Path, tuple[str, ...]]] = []
+        self.envs: list[dict[str, str]] = []
+        self.freeze = "numpy==2.0.0\n"
+        self.fail_on: str | None = None
+        runner = patch.object(release_publish, "run", side_effect=self._run)
+        runner.start()
+        self.addCleanup(runner.stop)
+
+    def _run(
+        self, command: list[str], cwd: Path, env: dict[str, str], log: Path
+    ) -> None:
+        """Stand in for ``run``: record, fake venvs and freeze output, or fail."""
+
+        self.events.append((cwd, ("run", *command)))
+        self.envs.append(env)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(self.freeze if command[:3] == ["uv", "pip", "freeze"] else "")
+        if self.fail_on is not None and self.fail_on in " ".join(command):
+            raise subprocess.CalledProcessError(1, command)
+        if command[:2] == ["uv", "venv"]:
+            Path(command[-1], "bin").mkdir(parents=True)
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -57,6 +82,10 @@ class PublicationFixture(unittest.TestCase):
         ]
         (repo / "pyproject.toml").write_text("\n".join(project) + "\n")
         (repo / "code.py").write_text("main = True\n")
+        (repo / ".github/workflows").mkdir(parents=True)
+        (repo / ".github/workflows/ci.yaml").write_text(
+            "      - run: pip install -e .[dev]\n"
+        )
         _run("git", "add", ".", cwd=repo)
         _run("git", "commit", "-m", "main", cwd=repo)
         _run("git", "remote", "add", "origin", str(remote), cwd=repo)
@@ -130,6 +159,7 @@ class PublicationFixture(unittest.TestCase):
         state = {
             "schema": 1,
             "status": "code-passed",
+            "rehearsal": "passed",
             "selections": records,
             "docs": {
                 "status": "passed",
@@ -399,7 +429,7 @@ class PublicationFixture(unittest.TestCase):
             contextlib.redirect_stdout(output),
         ):
             release_publish.publish(state, "Test User", "test@example.invalid")
-        self.assertIn("only: v1.0.0 already published", output.getvalue())
+        self.assertIn("Every release group is published", output.getvalue())
         self.assertFalse(any(args[:1] == ("push",) for _, args in commands))
 
     def test_main_only_docs_commit_after_rc0_is_the_final_tag(self) -> None:
@@ -482,6 +512,179 @@ class PublicationFixture(unittest.TestCase):
         right = self._repository("right", ["left>=1"])
         with self.assertRaisesRegex(release_publish.PublicationError, "cycle"):
             release_publish.release_groups([left, right])
+
+    def ci_runs(self) -> list[str]:
+        """Return the modules whose PyPI-resolved ``make ci`` ran, in order."""
+
+        return [
+            cwd.name for cwd, args in self.events if args[:3] == ("run", "make", "ci")
+        ]
+
+    def test_one_group_per_invocation_after_pypi_ci(self) -> None:
+        """Each run publishes the next group after its CI; then it only reports."""
+
+        core = self._repository("core")
+        addon = self._repository("addon", ["core>=1"])
+        state = self._state(self._site())
+        signer = self._unsigned_signer(self.events)
+        output = io.StringIO()
+        with (
+            patch.object(release_publish, "git", signer),
+            contextlib.redirect_stdout(output),
+        ):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertEqual(
+            core.commit, release_publish._remote_tag_commit(core.repo, "v1.0.0")
+        )
+        self.assertIsNone(release_publish._remote_tag_commit(addon.repo, "v1.0.0"))
+        self.assertEqual(self.ci_runs(), ["core"])
+        self.assertIn("Create these GitHub releases now", output.getvalue())
+        self.assertIn("core: v1.0.0", output.getvalue())
+        evidence = json.loads(state.read_text())
+        self.assertEqual(
+            evidence["publication_ci"],
+            {"core": {"commit": core.commit, "legs": ["dev"]}},
+        )
+        self.assertEqual(list(evidence["publication"]), ["core"])
+        work = self.root / "release/publish-ci"
+        python = str(work / "venvs/core-1/bin/python")
+        runs = [args[1:] for _cwd, args in self.events if args[0] == "run"]
+        self.assertEqual(
+            runs,
+            [
+                (
+                    "uv",
+                    "venv",
+                    "--seed",
+                    "--python",
+                    "3.12",
+                    str(work / "venvs/core-1"),
+                ),
+                (
+                    "uv",
+                    "pip",
+                    "install",
+                    "--refresh",
+                    "--python",
+                    python,
+                    "--constraint",
+                    str(work / "constraints.txt"),
+                    "-e",
+                    f"{work / 'core'}[dev]",
+                ),
+                ("uv", "pip", "freeze", "--python", python),
+                ("make", "ci", f"PYTHON={python}"),
+            ],
+        )
+        self.assertEqual(self.envs[-1]["CI"], "true")
+        self.assertNotIn("CI", self.envs[1])
+        self.assertEqual(
+            (work / "constraints.txt").read_text(), "core==1.0.0\naddon==1.0.0\n"
+        )
+        self.assertFalse((work / "venvs/core-1").exists())
+        self.assertTrue((work / "logs/core-1-ci.log").is_file())
+
+        self.events.clear()
+        with patch.object(release_publish, "git", signer):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertEqual(
+            addon.commit, release_publish._remote_tag_commit(addon.repo, "v1.0.0")
+        )
+        self.assertEqual(self.ci_runs(), ["addon"])
+        pushes = [repo for repo, args in self.events if args[:1] == ("push",)]
+        self.assertEqual(pushes, [addon.repo])
+
+        self.events.clear()
+        output = io.StringIO()
+        with (
+            patch.object(release_publish, "git", signer),
+            contextlib.redirect_stdout(output),
+        ):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertIn(
+            "Every release group is published. Next: make release-final-check",
+            output.getvalue(),
+        )
+        self.assertFalse(any(args[0] in {"push", "run"} for _, args in self.events))
+
+    def test_publication_record_without_remote_tag_is_unpublished(self) -> None:
+        """A recorded member whose final tag is not on origin is published again."""
+
+        core = self._repository("core")
+        state = self._state(self._site())
+        evidence = json.loads(state.read_text())
+        evidence["publication"] = {"core": {"commit": core.commit, "tag": "v1.0.0"}}
+        state.write_text(json.dumps(evidence))
+        with patch.object(release_publish, "git", self._unsigned_signer(self.events)):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertEqual(self.ci_runs(), ["core"])
+        self.assertEqual(
+            core.commit, release_publish._remote_tag_commit(core.repo, "v1.0.0")
+        )
+
+    def test_ci_runs_before_any_push_and_a_failure_prevents_it(self) -> None:
+        """Every CI leg of the group runs first; one failure leaves no published ref."""
+
+        first = self._repository("first")
+        second = self._repository("second")
+        state = self._state(self._site())
+        signer = self._unsigned_signer(self.events)
+        with patch.object(release_publish, "git", signer):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        kinds = [args[0] for _cwd, args in self.events if args[0] in {"run", "push"}]
+        self.assertEqual(self.ci_runs(), ["first", "second"])
+        self.assertEqual(kinds, ["run"] * 8 + ["push", "push"])
+        for selection in (first, second):
+            self.assertEqual(
+                selection.commit,
+                release_publish._remote_tag_commit(selection.repo, "v1.0.0"),
+            )
+
+    def test_failing_ci_or_install_or_local_member_prevents_the_push(self) -> None:
+        """CI failure propagates; install failure explains PyPI; file:// members fail."""
+
+        first = self._repository("first")
+        second = self._repository("second")
+        state = self._state(self._site())
+        signer = self._unsigned_signer(self.events)
+        cases = (
+            ("make ci", None, subprocess.CalledProcessError, "make"),
+            (
+                "uv pip install",
+                None,
+                release_publish.PublicationError,
+                (
+                    r"^first: installing from PyPI failed \(dependencies may not yet "
+                    r"be on PyPI, or another resolution or network error\); see "
+                    r".*/publish-ci/logs/first-1-install.log\. If the previous group "
+                    "is not on PyPI yet, publish its GitHub releases, wait, then rerun$"
+                ),
+            ),
+            (
+                None,
+                "first @ file:///elsewhere/first\nnumpy==2.0.0\n",
+                release_publish.PublicationError,
+                (
+                    "^second leg dev: first was installed from file:///elsewhere/first, "
+                    "not from PyPI$"
+                ),
+            ),
+        )
+        for fail_on, freeze, error, message in cases:
+            with self.subTest(fail_on=fail_on, freeze=freeze):
+                self.events.clear()
+                self.fail_on = fail_on
+                self.freeze = freeze or "numpy==2.0.0\n"
+                with (
+                    patch.object(release_publish, "git", signer),
+                    self.assertRaisesRegex(error, message),
+                ):
+                    release_publish.publish(state, "Test User", "test@example.invalid")
+                self.assertFalse(any(args[:1] == ("push",) for _, args in self.events))
+                for selection in (first, second):
+                    self.assertIsNone(
+                        release_publish._remote_tag_commit(selection.repo, "v1.0.0")
+                    )
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -44,7 +44,7 @@ define git_foreach
 endef
 
 .PHONY: clean dist-clean dist dist-check release-check release-prepare checkout checkout-develop checkout-main update-submodules fetch pull push \
-	install install-minimal install-develop install-full ssh-push-remotes ci release-check-all release-docs-build release-aggregate-docs-build release-merge-tag-and-push-main status
+	install install-minimal install-develop install-full ssh-push-remotes ci release-check-all release-docs-build release-aggregate-docs-build release-merge-tag-and-push-main release-final-check status
 
 checkout: checkout-develop
 
@@ -188,6 +188,12 @@ release-aggregate-docs-build:
 
 release-merge-tag-and-push-main:
 	$(RELEASE_BATCH) publish --user-name "$(GIT_USER_NAME)" --user-email "$(GIT_USER_EMAIL)"
+
+# After every group is published: test all modules against the PyPI-installed
+# metapackage. FINAL_CHECK_MODULES="httk-core httk-store" limits the modules.
+FINAL_CHECK_MODULES ?=
+release-final-check:
+	$(RELEASE_BATCH) final-check --modules-dir "$(MODULES_DIR)" $(if $(strip $(FINAL_CHECK_MODULES)),--modules $(FINAL_CHECK_MODULES))
 
 status:
 	ls modules | xargs -i bash -c "echo -e \"\n\n== {}\"; git -C modules/{} status"

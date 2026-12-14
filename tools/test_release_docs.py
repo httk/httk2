@@ -85,7 +85,8 @@ class ReleaseDocsFilesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary) / "state.json"
             state.write_text(
-                '{"schema": 1, "status": "code-passed", "docs": {"status": "passed"}}\n'
+                '{"schema": 1, "status": "code-passed", "rehearsal": "passed", '
+                '"docs": {"status": "passed"}}\n'
             )
             with (
                 mock.patch.object(
@@ -122,7 +123,12 @@ class ReleaseDocsFilesTest(unittest.TestCase):
             wheels.mkdir()
             release_docs.save_state(
                 state_path,
-                {"schema": 1, "status": "code-passed", "wheels": str(wheels)},
+                {
+                    "schema": 1,
+                    "status": "code-passed",
+                    "rehearsal": "passed",
+                    "wheels": str(wheels),
+                },
             )
             selection = release_docs.Selection(
                 "module", root, "abc", "1.0.0", True, "v1.0.0-rc0"

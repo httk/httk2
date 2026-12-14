@@ -111,10 +111,15 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
 
+  full-suite:
+    name: Full test suite
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/full-suite.yml
+
   publish-pypi:
     name: Publish to PyPI
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, full-suite]
     runs-on: ubuntu-latest
     environment:
       name: pypi

@@ -15,6 +15,7 @@ import tomllib
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 PYTHONS = ("3.12", "3.13", "3.14", "3.15")
 #: Fixed directory for all release-stage work: snapshots, environments, wheels, logs,
@@ -23,6 +24,21 @@ PYTHONS = ("3.12", "3.13", "3.14", "3.15")
 RELEASE_ROOT = Path("/tmp/httk-release-tests")
 _RC = re.compile(r"^v(\d+)\.(\d+)\.(\d+)-rc0$")
 _STABLE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+# The master test-layout checker every candidate must carry byte-identically.
+_CHECKER = Path(__file__).resolve().parent / "check_test_layout.py"
+# A project-local extras spec such as ``.[dev,ci]``, quoted or not.
+_LOCAL_EXTRAS = re.compile(r"""(?<![^\s'"=])\.\[([^\]]*)\]""")
+_MATRIX_EXTRAS = re.compile(r"^\s*extras:\s*\[(.*)\]\s*$", re.MULTILINE)
+#: Caller overrides that reach ``make ci``/``make test-all``, which
+#: :func:`environment` otherwise strips.
+_TEST_LIMITS = (
+    "TEST_TIMEOUT_SECONDS",
+    "EXTENDED_TEST_TIMEOUT_SECONDS",
+    "HTTK_TEST_MAX_RSS_GB",
+    "HTTK_TEST_MAX_PSS_GB",
+)
+#: Prefix of the line a probe command prints its result on.
+_PROBE = "HTTK-PROBE-PATH:"
 
 
 @dataclass(frozen=True)
@@ -532,12 +548,391 @@ def _record(selection: Selection, code_fingerprint: str) -> dict[str, object]:
     return result
 
 
-def _extras(source: Path) -> str:
-    """Return the requested development/CI/default extras declared by a source."""
+def _extras(source: Path, wanted: tuple[str, ...] = ("dev", "ci", "default")) -> str:
+    """Return those of the *wanted* extras that a source declares, comma-joined."""
     extras = tomllib.loads((source / "pyproject.toml").read_text())["project"].get(
         "optional-dependencies", {}
     )
-    return ",".join(item for item in ("dev", "ci", "default") if item in extras)
+    return ",".join(item for item in wanted if item in extras)
+
+
+def _has_target(source: Path, target: str) -> bool:
+    """Return whether the source's ``Makefile`` defines *target*."""
+    makefile = source / "Makefile"
+    return makefile.is_file() and bool(
+        re.search(rf"^{re.escape(target)}\s*:(?!=)", makefile.read_text(), re.MULTILINE)
+    )
+
+
+def limit_overrides() -> dict[str, str]:
+    """Return the caller's timeout and memory-guard overrides that are set."""
+    return {key: os.environ[key] for key in _TEST_LIMITS if key in os.environ}
+
+
+def _check_checker(selections: list[Selection], sources: dict[str, Path]) -> None:
+    """Require every candidate snapshot to carry this repository's test-layout checker.
+
+    :raises ValueError: If a candidate's copy is missing or differs.
+    """
+    master = _CHECKER.read_bytes()
+    for selection in selections:
+        copy = sources[selection.name] / "tools/check_test_layout.py"
+        if selection.candidate and (not copy.is_file() or copy.read_bytes() != master):
+            raise ValueError(
+                f"{selection.name}: tools/check_test_layout.py is missing or differs "
+                "from httk2's copy; copy httk2/tools/check_test_layout.py into the repository"
+            )
+
+
+def _check_targets(selections: list[Selection], sources: dict[str, Path]) -> None:
+    """Require every candidate snapshot's ``Makefile`` to define ``ci-all`` and ``test-all``.
+
+    :raises ValueError: If a candidate lacks either target.
+    """
+    for selection in selections:
+        missing = [
+            target
+            for target in ("ci-all", "test-all")
+            if selection.candidate and not _has_target(sources[selection.name], target)
+        ]
+        if missing:
+            raise ValueError(
+                f"{selection.name}: candidate Makefile has no {' or '.join(missing)} "
+                "target; split its tests into tests/module and tests/integration and "
+                "add the uniform targets (see httk2/RELEASING.md)"
+            )
+
+
+def ci_legs(source: Path) -> list[str]:
+    """Return the distinct extras sets the repository's GitHub CI installs.
+
+    Install lines (``pip install`` with a project-local ``.[...]`` spec) are read
+    from ``.github/workflows/ci.yaml``, else ``ci.yml``, else ``release.yml``; a
+    ``${{ matrix.extras }}`` spec expands to the file's ``extras: [...]`` matrix.
+
+    :param source: Repository or snapshot root.
+    :return: Each extras set once, comma-joined in written order, in first-seen order.
+    :raises ValueError: If no install line is found, or a matrix spec has no matrix.
+    """
+    workflows = source / ".github/workflows"
+    path = next(
+        (
+            workflows / name
+            for name in ("ci.yaml", "ci.yml")
+            if (workflows / name).is_file()
+        ),
+        workflows / "release.yml",
+    )
+    text = path.read_text() if path.is_file() else ""
+    specs = [
+        match.group(1)
+        for line in text.splitlines()
+        if "pip install" in line
+        for match in _LOCAL_EXTRAS.finditer(line)
+    ]
+    if not specs:
+        raise ValueError(f"{source.name}: no CI install line found in {path}")
+    legs: dict[frozenset[str], str] = {}
+    for spec in specs:
+        if re.fullmatch(r"\$\{\{\s*matrix\.extras\s*\}\}", spec.strip()):
+            matrix = _MATRIX_EXTRAS.search(text)
+            if matrix is None:
+                raise ValueError(
+                    f"{source.name}: {path} uses matrix.extras without an extras matrix"
+                )
+            values = [
+                "".join(groups)
+                for groups in re.findall(
+                    r"""'([^']*)'|"([^"]*)"|([^,'"\s][^,]*)""", matrix.group(1)
+                )
+            ]
+        else:
+            values = [spec]
+        for value in values:
+            names = [name.strip() for name in value.split(",") if name.strip()]
+            legs.setdefault(frozenset(names), ",".join(dict.fromkeys(names)))
+    return list(legs.values())
+
+
+def _normalised(name: str) -> str:
+    """Return a distribution name in PEP 503 normal form."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _assert_from_wheels(
+    selections: list[Selection],
+    freeze: Path,
+    wheels: Path,
+    label: str,
+    skip: str = "",
+    required: bool = False,
+) -> None:
+    """Require every batch candidate in a ``uv pip freeze`` log to be a batch wheel.
+
+    ``uv pip freeze`` names a wheel resolved through ``--find-links`` as plain
+    ``name==version``, and only a wheel installed by path as ``name @ file://...``.
+    Both are accepted when the batch wheel directory holds that exact wheel.
+
+    :param selections: The whole batch; stable members may resolve either way.
+    :param freeze: Log holding the freeze output.
+    :param wheels: The batch wheel directory.
+    :param label: Error-message prefix.
+    :param skip: Distribution under test, installed from its source.
+    :param required: Also require every candidate (other than *skip*) to be present.
+    :raises ValueError: If a candidate resolved elsewhere or is missing when required.
+    """
+    candidates = {
+        _normalised(selection.name): selection
+        for selection in selections
+        if selection.candidate and _normalised(selection.name) != _normalised(skip)
+    }
+    seen = set()
+    for line in freeze.read_text().splitlines():
+        name, at, url = line.strip().partition(" @ ")
+        distribution, pinned, version = name.partition("==")
+        member = _normalised(distribution.strip())
+        selection = candidates.get(member)
+        if selection is None:
+            continue
+        location = Path(unquote(urlparse(url.strip()).path))
+        prefix = f"{selection.name.replace('-', '_')}-{selection.version}-"
+        # ponytail: an rc candidate's version is unpublished (its final tag would
+        # deselect it), so name==version can only be the batch wheel; compare
+        # installed RECORD hashes if that assumption ever stops holding.
+        if not (
+            at
+            and url.strip().startswith("file://")
+            and location.suffix == ".whl"
+            and location.parent.resolve() == wheels.resolve()
+            or pinned
+            and version.strip() == selection.version
+            and any(wheels.glob(f"{prefix}*.whl"))
+        ):
+            raise ValueError(
+                f"{label}: {selection.name} did not resolve from the batch wheels"
+            )
+        seen.add(member)
+    missing = sorted(set(candidates) - seen) if required else []
+    if missing:
+        raise ValueError(
+            f"{label}: {candidates[missing[0]].name} did not resolve from the batch wheels"
+        )
+
+
+def _rehearse_ci(
+    selections: list[Selection],
+    work: Path,
+    sources: dict[str, Path],
+    constraints: Path,
+    wheels: Path,
+) -> None:
+    """Reproduce each candidate's own GitHub CI legs against the batch wheels.
+
+    Each leg gets a Python 3.12 environment from the candidate's source alone, its
+    httk siblings resolved from *wheels* as if published, and runs ``make ci``.
+
+    :raises ValueError: If a candidate sibling did not resolve from the wheels.
+    :raises subprocess.CalledProcessError: If a command fails.
+    """
+    logs = work / "logs/rehearsal"
+    for selection in selections:
+        if not selection.candidate:
+            continue  # this release does not re-run a stable module's own CI
+        source = sources[selection.name]
+        for number, leg in enumerate(ci_legs(source), 1):
+            stem = f"{selection.name}-{number}"
+            venv = work / f"venvs/rehearsal-{stem}"
+            python = str(venv / "bin/python")
+            env = environment(venv)
+            run(
+                ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
+                work,
+                env,
+                logs / f"{stem}-venv.log",
+            )
+            run(
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--python",
+                    python,
+                    "--find-links",
+                    str(wheels),
+                    "--constraint",
+                    str(constraints),
+                    "-e",
+                    f"{source}[{leg}]",
+                ],
+                work,
+                env,
+                logs / f"{stem}-install.log",
+            )
+            freeze = logs / f"{stem}-freeze.log"
+            run(["uv", "pip", "freeze", "--python", python], work, env, freeze)
+            _assert_from_wheels(
+                selections,
+                freeze,
+                wheels,
+                f"{selection.name} leg {leg}",
+                selection.name,
+            )
+            run(
+                ["make", "ci", f"PYTHON={python}"],
+                source,
+                {**env, "CI": "true", **limit_overrides()},
+                logs / f"{stem}-ci.log",
+            )
+            shutil.rmtree(venv)
+
+
+def _import_root(source: Path) -> str:
+    """Return the first documented regular-package import root, else one by name.
+
+    A PEP 420 namespace root such as ``httk.codes`` has no ``__file__`` to locate.
+    """
+    for root in _imports(source):
+        if (source / "src" / root.replace(".", "/") / "__init__.py").is_file():
+            return root
+    name = tomllib.loads((source / "pyproject.toml").read_text())["project"]["name"]
+    if name.startswith("httk-workflow-"):
+        return "httk.codes." + name.removeprefix("httk-workflow-").replace("-", "_")
+    return "httk." + name.removeprefix("httk-").replace("-", "_")
+
+
+def _probed(log: Path) -> str:
+    """Return the value a probe printed after :data:`_PROBE` in a command log.
+
+    :raises ValueError: If the log holds no probe line.
+    """
+    for line in reversed(log.read_text().splitlines()):
+        if line.startswith(_PROBE):
+            return line.removeprefix(_PROBE).strip()
+    raise ValueError(f"no {_PROBE} line in {log}")
+
+
+def _purelib(python: str, cwd: Path, env: dict[str, str], log: Path) -> Path:
+    """Return the ``purelib`` (site-packages) directory of *python*."""
+    run(
+        [
+            python,
+            "-c",
+            f"import sysconfig; print('{_PROBE}' + sysconfig.get_paths()['purelib'])",
+        ],
+        cwd,
+        env,
+        log,
+    )
+    return Path(_probed(log))
+
+
+def _test_all_installed(
+    name: str, source: Path, python: str, env: dict[str, str], purelib: Path, stem: Path
+) -> None:
+    """Run *source*'s ``make test-all`` against its installed, non-editable package.
+
+    :param name: Module name for messages.
+    :param source: Snapshot whose tests run.
+    :param python: Interpreter of the environment holding the installed module.
+    :param env: Command environment; :func:`limit_overrides` are added for ``make``.
+    :param purelib: The environment's site-packages directory.
+    :param stem: Log path prefix; ``-import.log`` and ``-test-all.log`` are appended.
+    :raises ValueError: If the module imports from outside *purelib*.
+    :raises subprocess.CalledProcessError: If a command fails.
+    """
+    root = _import_root(source)
+    imported_log = Path(f"{stem}-import.log")
+    run(
+        [python, "-c", f"import {root}; print('{_PROBE}' + {root}.__file__)"],
+        source,
+        env,
+        imported_log,
+    )
+    imported = _probed(imported_log)
+    if not Path(imported).is_relative_to(purelib):
+        raise ValueError(
+            f"{name}: {root} imports from {imported}, not from the environment's "
+            f"{purelib}"
+        )
+    run(
+        ["make", "test-all", "TEST_PYTHONPATH=", f"PYTHON={python}"],
+        source,
+        env | limit_overrides(),
+        Path(f"{stem}-test-all.log"),
+    )
+
+
+def _rehearse_final(
+    selections: list[Selection],
+    work: Path,
+    sources: dict[str, Path],
+    constraints: Path,
+    wheels: Path,
+) -> None:
+    """Run every module's ``make test-all`` against non-editable batch wheel installs.
+
+    Selections without ``test-all`` (stable releases only: :func:`_check_targets`
+    refuses such candidates) are skipped with a note.
+
+    :raises ValueError: If a candidate did not resolve from the wheels, or a module
+        imports from outside the rehearsal environment.
+    :raises subprocess.CalledProcessError: If a command fails.
+    """
+    logs = work / "logs/rehearsal"
+    venv = work / "venvs/rehearsal-final"
+    python = str(venv / "bin/python")
+    env = environment(venv)
+    run(
+        ["uv", "venv", "--seed", "--python", "3.12", str(venv)],
+        work,
+        env,
+        logs / "final-venv.log",
+    )
+    requirements = []
+    for selection in selections:
+        source = sources[selection.name]
+        name = tomllib.loads((source / "pyproject.toml").read_text())["project"]["name"]
+        extra = _extras(source, ("dev", "ci"))
+        requirements.append(f"{name}[{extra}]" if extra else name)
+    run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            python,
+            "--find-links",
+            str(wheels),
+            "--constraint",
+            str(constraints),
+            *requirements,
+        ],
+        work,
+        env,
+        logs / "final-install.log",
+    )
+    freeze = logs / "final-freeze.log"
+    run(["uv", "pip", "freeze", "--python", python], work, env, freeze)
+    _assert_from_wheels(selections, freeze, wheels, "final rehearsal", required=True)
+    purelib = _purelib(python, work, env, logs / "final-purelib.log")
+    for selection in selections:
+        source = sources[selection.name]
+        if not _has_target(source, "test-all"):
+            print(
+                f"{selection.name}: no test-all target at {selection.tag}; "
+                "not part of the final rehearsal",
+                flush=True,
+            )
+            continue
+        _test_all_installed(
+            selection.name,
+            source,
+            python,
+            env,
+            purelib,
+            logs / f"final-{selection.name}",
+        )
+    shutil.rmtree(venv)
 
 
 def _constraint_lines(selections: list[Selection]) -> str:
@@ -736,6 +1131,8 @@ def check_batch(
             name: _manifest(source, _source_paths(source))
             for name, source in sources.items()
         }
+        _check_checker(selections, sources)
+        _check_targets(selections, sources)
         records = [
             _record(selection, fingerprint(sources[selection.name], code_only=True))
             for selection in selections
@@ -796,20 +1193,31 @@ def check_batch(
                 work / f"logs/{version}-freeze.log",
             )
             for selection in selections:
+                # Candidates have ci-all (_check_targets); older stable tags may not.
+                target = (
+                    "ci-all"
+                    if selection.candidate
+                    or _has_target(sources[selection.name], "ci-all")
+                    else "ci"
+                )
                 run(
-                    ["make", "ci", f"PYTHON={venv / 'bin/python'}"],
+                    ["make", target, f"PYTHON={venv / 'bin/python'}"],
                     sources[selection.name],
                     env,
                     work / f"logs/{version}-{selection.name}-ci.log",
                 )
             shutil.rmtree(venv)  # passed: only its logs are evidence
-        state["wheels"] = str(_wheel_gate(selections, work, sources, constraints))
+        wheels = _wheel_gate(selections, work, sources, constraints)
+        state["wheels"] = str(wheels)
+        _rehearse_ci(selections, work, sources, constraints, wheels)
+        _rehearse_final(selections, work, sources, constraints, wheels)
         shutil.rmtree(work / "venvs")  # the docs stages need only the wheels
         for selection in selections:
             _assert_source_unchanged(
                 selection.repo, sources[selection.name], originals[selection.name]
             )
         state["status"] = "code-passed"
+        state["rehearsal"] = "passed"
         save_state(state_path, state)
         return state
     except BaseException:
@@ -867,6 +1275,10 @@ def verify_code(state: dict[str, object]) -> list[Selection]:
     """
     if state.get("schema") != 1 or state.get("status") != "code-passed":
         raise ValueError("batch code evidence is not successful schema-1 state")
+    if state.get("rehearsal") != "passed":
+        raise ValueError(
+            "batch code evidence has no passed rehearsal; rerun make release-check-all"
+        )
     records = state.get("selections")
     if not isinstance(records, list) or not records:
         raise ValueError("batch code evidence has no selections")
