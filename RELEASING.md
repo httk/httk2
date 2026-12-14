@@ -125,6 +125,34 @@ checkout and evidence. `RELEASE_STATE=/path/to/state.json` selects another local
 report. Starting another code check invalidates the prior success, even if the
 new selection or an early gate fails.
 
+## Test time budget
+
+Every module repository has three test profiles. The *normal* profile
+(`make test`) is what `make ci` runs, hence every push and every matrix lane.
+The *extended* profile (`make test-extended`) adds the tests marked `extended`
+and runs profile-scaled tests at extended depth. The *full* profile
+(`make test-full`) holds slow exhaustive checks and is never automated.
+
+| Stage | Runs |
+|---|---|
+| `make ci`, every matrix lane of `make release-check-all` | normal profile (lanes run `make ci-all`: normal profile, then `test-integration`, the integration tests at extended depth) |
+| wheel-installed final rehearsal, `make release-final-check` (the PyPI full suite) | `make test-all`: extended plus integration (*httk-store*: normal plus integration; its extended tests run in its database CI lanes on every push) |
+| `make test-full` | on explicit request only |
+
+Budget, measured with `-n 4` on the development workstation: the normal profile
+takes at most 10 minutes, the extended profile adds at most 10 more, and no
+single normal test runs longer than 30 s or extended test longer than 60 s.
+The serial timing-test pass (`--serial`) counts toward the budget in full, not divided by the workers (modules without timing tests skip it). The budget is a convention, not a timeout. Check it from junit XML:
+
+```console
+python -m pytest tests/module -n 4 -m "not extended and not timing" --junitxml=normal.xml
+python -m pytest tests/module -n 0 -m "timing and not extended" --junitxml=normal-timing.xml
+python tools/test_durations.py normal.xml --serial normal-timing.xml --limit 30 --budget-minutes 10
+HTTK_TEST_PROFILE=extended python -m pytest tests/module -n 4 -m "extended and not timing" --junitxml=extended.xml
+HTTK_TEST_PROFILE=extended python -m pytest tests/module -n 0 -m "extended and timing" --junitxml=extended-timing.xml
+python tools/test_durations.py extended.xml --serial extended-timing.xml --limit 60 --budget-minutes 10
+```
+
 ## Prepare documentation
 
 Run:
