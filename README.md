@@ -162,7 +162,10 @@ Notes:
   module template's release infrastructure (`tools/check_release.py`)
   is included in coordinated release discovery; branch selection also
   covers other development repositories. Moving a repository into
-  `modules/` is enough to include it.
+  `modules/` is enough to include it. The module template
+  (`HTTK_TEMPLATE_REPOSITORIES`, default `httk-module-template`) carries
+  that infrastructure but is only managed as a development repository:
+  it is never installed or released.
 
 * `pull` uses each current branch's configured upstream, including
   this metapackage checkout, with fast-forward-only updates and tag

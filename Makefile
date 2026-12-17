@@ -6,15 +6,18 @@ DIST_DIR ?= dist
 # and are listed in dependency order. Any other repository found there is
 # picked up automatically: one carrying the httk-module-template release
 # infrastructure (tools/check_release.py) is a release module, released from
-# develop by the coordinated targets when that branch exists. Branch selection
+# develop by the coordinated targets when that branch exists. The template
+# itself ($(HTTK_TEMPLATE_REPOSITORIES)) carries that infrastructure but is never
+# installed or released; it is managed as a development repository. Branch selection
 # is explicit; pull, fetch, and push use the current branches and remote settings.
 MODULES_DIR ?= modules
 HTTK_GIT_BASE ?= https://github.com/httk
 HTTK_DEFAULT_MODULES ?= httk-core httk-store httk-atomistic httk-analyse httk-serve httk-workflow
 HTTK_DOCS_REPOSITORY ?= httk.github.io
+HTTK_TEMPLATE_REPOSITORIES ?= httk-module-template
 HTTK_CHECKED_OUT := $(notdir $(patsubst %/.git,%,$(wildcard $(MODULES_DIR)/*/.git)))
 HTTK_MODULES ?= $(HTTK_DEFAULT_MODULES) $(sort $(foreach r,\
-	$(filter-out $(HTTK_DEFAULT_MODULES) $(HTTK_DOCS_REPOSITORY),$(HTTK_CHECKED_OUT)),\
+	$(filter-out $(HTTK_DEFAULT_MODULES) $(HTTK_DOCS_REPOSITORY) $(HTTK_TEMPLATE_REPOSITORIES),$(HTTK_CHECKED_OUT)),\
 	$(if $(wildcard $(MODULES_DIR)/$(r)/tools/check_release.py),$(r))))
 HTTK_DEV_REPOSITORIES ?= $(filter-out $(HTTK_MODULES) $(HTTK_DOCS_REPOSITORY),$(HTTK_CHECKED_OUT))
 HTTK_REPOSITORIES ?= $(HTTK_MODULES) $(HTTK_DOCS_REPOSITORY) $(HTTK_DEV_REPOSITORIES)

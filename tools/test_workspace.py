@@ -254,6 +254,18 @@ class WorkspaceTests(unittest.TestCase):
         python.chmod(0o755)
         return self.make(target, "HTTK_CODES=vasp qe", f"PYTHON={python}")
 
+    def test_module_template_is_a_development_repository(self) -> None:
+        """The checked-out template carries release tooling but is never a release module."""
+        self.fixture("mod")
+        self.fixture("extra")
+        self.fixture("httk-module-template")
+        result = self.make(
+            "print-repositories",
+            "--eval=print-repositories: ; @echo 'modules=$(HTTK_MODULES)'; echo 'dev=$(HTTK_DEV_REPOSITORIES)'",
+        )
+        self.assertIn("modules=mod extra\n", result.stdout)
+        self.assertIn("dev=httk-module-template\n", result.stdout)
+
     def test_install_code_clones_on_workflow_branch_then_installs(self) -> None:
         """install-<code> clones only the missing code support, then installs all."""
         self.fixture("mod")
