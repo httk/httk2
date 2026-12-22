@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "httk2"
-version = "2.1.5"
+version = "2.1.7"
 description = "The high-throughput toolkit (httk₂) is a modular Python toolkit for materials science. The httk2 metapackage installs the standard components of httk₂."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -12,12 +12,12 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 authors = [{ name = "Rickard Armiento", email = "rickard-gpg@armiento.net" }]
 dependencies = [
-  "httk-core[default]>=2.1.5,<3",
-  "httk-atomistic[default]>=2.1.5,<3",
-  "httk-store[default]>=2.1.5,<3",
-  "httk-serve[default]>=2.1.5,<3",
-  "httk-analyse[default]>=2.1.5,<3",
-  "httk-workflow[default]>=2.1.5,<3",
+  "httk-core[default]>=2.1.7,<3",
+  "httk-atomistic[default]>=2.1.7,<3",
+  "httk-store[default]>=2.1.7,<3",
+  "httk-serve[default]>=2.1.7,<3",
+  "httk-analyse[default]>=2.1.7,<3",
+  "httk-workflow[default]>=2.1.7,<3",
 ]
 keywords = [
   "Materials Discovery",
@@ -44,19 +44,19 @@ default = []
 # distributions whose requirements carry Git URLs. httk-workflow-cp2k and
 # httk-workflow-orca install from GitHub (see README.md); add their extras
 # back as they are released.
-abinit = ["httk-workflow-abinit>=0.5.0,<1"]
-gromacs = ["httk-workflow-gromacs>=0.5.0,<1"]
-lammps = ["httk-workflow-lammps>=0.5.0,<1"]
-phonopy = ["httk-workflow-phonopy>=0.5.0,<1"]
-qe = ["httk-workflow-qe>=0.5.0,<1"]
-vasp = ["httk-workflow-vasp>=0.5.0,<1"]
+abinit = ["httk-workflow-abinit>=0.7.0,<1"]
+gromacs = ["httk-workflow-gromacs>=0.7.0,<1"]
+lammps = ["httk-workflow-lammps>=0.7.0,<1"]
+phonopy = ["httk-workflow-phonopy>=0.7.0,<1"]
+qe = ["httk-workflow-qe>=0.7.0,<1"]
+vasp = ["httk-workflow-vasp>=0.7.0,<1"]
 codes = [
-  "httk-workflow-abinit>=0.5.0,<1",
-  "httk-workflow-gromacs>=0.5.0,<1",
-  "httk-workflow-lammps>=0.5.0,<1",
-  "httk-workflow-phonopy>=0.5.0,<1",
-  "httk-workflow-qe>=0.5.0,<1",
-  "httk-workflow-vasp>=0.5.0,<1",
+  "httk-workflow-abinit>=0.7.0,<1",
+  "httk-workflow-gromacs>=0.7.0,<1",
+  "httk-workflow-lammps>=0.7.0,<1",
+  "httk-workflow-phonopy>=0.7.0,<1",
+  "httk-workflow-qe>=0.7.0,<1",
+  "httk-workflow-vasp>=0.7.0,<1",
 ]
 release = [
   "build>=1.2",
