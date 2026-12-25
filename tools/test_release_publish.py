@@ -58,6 +58,12 @@ class PublicationFixture(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
+    def _release(self, state: Path) -> None:
+        """Run both stages for the next group: PyPI-resolved CI, then publication."""
+
+        release_publish.pypi_ci(state)
+        release_publish.publish(state, "Test User", "test@example.invalid")
+
     def _repository(
         self, name: str, dependencies: list[str] | None = None, main_only: bool = False
     ) -> Selection:
@@ -223,7 +229,7 @@ class PublicationFixture(unittest.TestCase):
         before_main = git(first.repo, "rev-parse", "refs/heads/main")
 
         with self.assertRaises(release_publish.PublicationError):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         self.assertEqual(before_main, git(first.repo, "rev-parse", "refs/heads/main"))
         self.assertEqual(
@@ -245,7 +251,7 @@ class PublicationFixture(unittest.TestCase):
         final = git(selection.repo, "rev-parse", "HEAD")
         state = self._state(self._site())
         with patch.object(release_publish, "git", side_effect=self._unsigned_signer()):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertEqual(git(selection.repo, "rev-parse", "main"), final)
 
     def test_groups_include_new_versions_pinned_through_stable_dependencies(
@@ -280,7 +286,7 @@ class PublicationFixture(unittest.TestCase):
         with self.assertRaisesRegex(
             release_publish.PublicationError, "fingerprint is stale"
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         self.assertIsNone(release_publish._remote_tag_commit(candidate.repo, "v1.0.0"))
 
@@ -298,7 +304,7 @@ class PublicationFixture(unittest.TestCase):
         state = self._state(site)
 
         with patch.object(release_publish, "git", self._unsigned_signer()):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         self.assertNotEqual(candidate.commit, final)
         self.assertEqual(
@@ -317,7 +323,7 @@ class PublicationFixture(unittest.TestCase):
         with self.assertRaisesRegex(
             release_publish.PublicationError, "annotated signed"
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         self.assertEqual(
             before_main, git(candidate.repo, "rev-parse", "refs/heads/main")
@@ -349,7 +355,7 @@ class PublicationFixture(unittest.TestCase):
         with self.assertRaisesRegex(
             release_publish.PublicationError, "annotated signed"
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         self.assertEqual(
             before_main, git(candidate.repo, "rev-parse", "refs/heads/main")
@@ -384,14 +390,14 @@ class PublicationFixture(unittest.TestCase):
             patch.object(release_publish, "git", fail_second_push),
             self.assertRaises(subprocess.CalledProcessError),
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertEqual(
             first.commit, release_publish._remote_tag_commit(first.repo, "v1.0.0")
         )
         self.assertIsNone(release_publish._remote_tag_commit(second.repo, "v1.0.0"))
 
         with patch.object(release_publish, "git", signer):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertEqual(
             second.commit, release_publish._remote_tag_commit(second.repo, "v1.0.0")
         )
@@ -407,7 +413,7 @@ class PublicationFixture(unittest.TestCase):
         commands: list[tuple[Path, tuple[str, ...]]] = []
 
         with patch.object(release_publish, "git", self._unsigned_signer(commands)):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         remote_main = release_publish._remote_ref(candidate.repo, "refs/heads/main")
         self.assertEqual(candidate.commit, remote_main)
@@ -428,7 +434,7 @@ class PublicationFixture(unittest.TestCase):
             patch.object(release_publish, "git", self._unsigned_signer(commands)),
             contextlib.redirect_stdout(output),
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertIn("Every release group is published", output.getvalue())
         self.assertFalse(any(args[:1] == ("push",) for _, args in commands))
 
@@ -446,7 +452,7 @@ class PublicationFixture(unittest.TestCase):
         commands: list[tuple[Path, tuple[str, ...]]] = []
 
         with patch.object(release_publish, "git", self._unsigned_signer(commands)):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         self.assertNotEqual(candidate.commit, final)
         self.assertEqual(
@@ -484,7 +490,7 @@ class PublicationFixture(unittest.TestCase):
         commands: list[tuple[Path, tuple[str, ...]]] = []
 
         with patch.object(release_publish, "git", self._unsigned_signer(commands)):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
 
         for selection in (developed, main_only):
             self.assertEqual(
@@ -532,7 +538,7 @@ class PublicationFixture(unittest.TestCase):
             patch.object(release_publish, "git", signer),
             contextlib.redirect_stdout(output),
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertEqual(
             core.commit, release_publish._remote_tag_commit(core.repo, "v1.0.0")
         )
@@ -586,7 +592,7 @@ class PublicationFixture(unittest.TestCase):
 
         self.events.clear()
         with patch.object(release_publish, "git", signer):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertEqual(
             addon.commit, release_publish._remote_tag_commit(addon.repo, "v1.0.0")
         )
@@ -600,7 +606,7 @@ class PublicationFixture(unittest.TestCase):
             patch.object(release_publish, "git", signer),
             contextlib.redirect_stdout(output),
         ):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertIn(
             "Every release group is published. Next: make release-final-check",
             output.getvalue(),
@@ -616,7 +622,7 @@ class PublicationFixture(unittest.TestCase):
         evidence["publication"] = {"core": {"commit": core.commit, "tag": "v1.0.0"}}
         state.write_text(json.dumps(evidence))
         with patch.object(release_publish, "git", self._unsigned_signer(self.events)):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         self.assertEqual(self.ci_runs(), ["core"])
         self.assertEqual(
             core.commit, release_publish._remote_tag_commit(core.repo, "v1.0.0")
@@ -630,7 +636,7 @@ class PublicationFixture(unittest.TestCase):
         state = self._state(self._site())
         signer = self._unsigned_signer(self.events)
         with patch.object(release_publish, "git", signer):
-            release_publish.publish(state, "Test User", "test@example.invalid")
+            self._release(state)
         kinds = [args[0] for _cwd, args in self.events if args[0] in {"run", "push"}]
         self.assertEqual(self.ci_runs(), ["first", "second"])
         self.assertEqual(kinds, ["run"] * 8 + ["push", "push"])
@@ -657,7 +663,8 @@ class PublicationFixture(unittest.TestCase):
                     r"^first: installing from PyPI failed \(dependencies may not yet "
                     r"be on PyPI, or another resolution or network error\); see "
                     r".*/publish-ci/logs/first-1-install.log\. If the previous group "
-                    "is not on PyPI yet, publish its GitHub releases, wait, then rerun$"
+                    "is not on PyPI yet, publish its GitHub releases, wait, then rerun "
+                    "make release-pypi-ci$"
                 ),
             ),
             (
@@ -679,12 +686,53 @@ class PublicationFixture(unittest.TestCase):
                     patch.object(release_publish, "git", signer),
                     self.assertRaisesRegex(error, message),
                 ):
-                    release_publish.publish(state, "Test User", "test@example.invalid")
+                    self._release(state)
                 self.assertFalse(any(args[:1] == ("push",) for _, args in self.events))
                 for selection in (first, second):
                     self.assertIsNone(
                         release_publish._remote_tag_commit(selection.repo, "v1.0.0")
                     )
+
+    def test_publish_runs_only_git_and_needs_ci_evidence_at_the_head(self) -> None:
+        """Publication runs no command but Git and refuses missing or stale CI."""
+
+        core = self._repository("core")
+        state = self._state(self._site())
+        signer = self._unsigned_signer(self.events)
+        with (
+            patch.object(release_publish, "git", signer),
+            self.assertRaisesRegex(
+                release_publish.PublicationError,
+                "^no PyPI-resolved CI evidence at the commit to be tagged for core; "
+                "run make release-pypi-ci first$",
+            ),
+        ):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertFalse(any(args[0] in {"run", "push"} for _, args in self.events))
+
+        with patch.object(release_publish, "git", signer):
+            release_publish.pypi_ci(state)
+        self.assertIsNone(release_publish._remote_tag_commit(core.repo, "v1.0.0"))
+        evidence = json.loads(state.read_text())
+        evidence["publication_ci"]["core"]["commit"] = "0" * 40
+        state.write_text(json.dumps(evidence))
+        self.events.clear()
+        with (
+            patch.object(release_publish, "git", signer),
+            self.assertRaisesRegex(release_publish.PublicationError, "for core;"),
+        ):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertFalse(any(args[0] in {"run", "push"} for _, args in self.events))
+
+        with patch.object(release_publish, "git", signer):
+            release_publish.pypi_ci(state)
+        self.events.clear()
+        with patch.object(release_publish, "git", signer):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertEqual(
+            core.commit, release_publish._remote_tag_commit(core.repo, "v1.0.0")
+        )
+        self.assertFalse(any(args[0] == "run" for _, args in self.events))
 
 
 if __name__ == "__main__":  # pragma: no cover

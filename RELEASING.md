@@ -205,13 +205,20 @@ releases but is not part of this batch workflow.
 
 ## Tag and publish
 
-After committing and pushing the verified module and aggregate changes:
+After committing and pushing the verified module and aggregate changes, run
+two commands per release group:
 
 ```console
+make release-pypi-ci
 make release-merge-tag-and-push-main
 ```
 
-Each invocation publishes one release group: the first group with a member
+The first runs in the development environment (it needs `uv`, `make` and
+network access) and changes no refs. The second runs only Git from a
+standard-library `python3` script; it needs no virtual environment or `uv`,
+so it can run outside any sandbox with your signing key and push credentials.
+
+Each `release-merge-tag-and-push-main` invocation publishes one release group: the first group with a member
 not yet recorded as published with its final tag on `origin`. The helper
 preflights the complete batch before publishing any member. It
 requires unchanged code and docs, clean working trees, pushed candidate
@@ -230,14 +237,18 @@ metapackage and the aggregate site's release tags are left alone. Those
 repositories can be released separately when desired; aggregate preparation
 does not choose a new site version.
 
-Before any ref of a group changes, each of its unpublished candidates' GitHub
-CI legs (as in the rehearsal) runs once more on Python 3.12 from a snapshot of
-the commit to be tagged, now with every dependency installed from PyPI under the
-batch's exact version constraints and no local wheels (`uv pip install
---refresh`, so no stale index cache). If that install fails, usually the
-previous group is not on PyPI yet: publish its GitHub releases, wait, and
-rerun; the message names the install log under
-`/tmp/httk-release-tests/publish-ci/logs/`.
+`make release-pypi-ci` runs the same preflight, finds the same group, and runs
+each of its unpublished candidates' GitHub CI legs (as in the rehearsal) once
+more on Python 3.12 from a snapshot of the commit to be tagged, now with every
+dependency installed from PyPI under the batch's exact version constraints and
+no local wheels (`uv pip install --refresh`, so no stale index cache). It
+records the result per candidate and commit. If that install fails, usually
+the previous group is not on PyPI yet: publish its GitHub releases, wait, and
+rerun it; the message names the install log under
+`/tmp/httk-release-tests/publish-ci/logs/`. `make release-merge-tag-and-push-main`
+refuses a group whose unpublished members lack that evidence at the exact
+commit it would tag (for example after a later docs commit): rerun
+`make release-pypi-ci` first.
 
 The documentation and publication commands print release groups, for example:
 
@@ -255,7 +266,8 @@ httk-serve v2.3.4
 
 Create the GitHub releases for the group just published together. Wait until
 its packages are available on PyPI and its versioned documentation has deployed,
-then rerun `make release-merge-tag-and-push-main` for the next group. Once every
+then run `make release-pypi-ci` and `make release-merge-tag-and-push-main` for
+the next group. Once every
 group is published the command says so and changes nothing. Runtime docs deployment starts on **published GitHub releases**,
 so pushing the batch's final tags does not try to install unpublished siblings.
 GitHub's package release gates and strict docs builds remain in place.

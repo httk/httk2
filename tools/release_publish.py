@@ -585,7 +585,7 @@ def _pypi_ci(
                 f"{name}: installing from PyPI failed (dependencies may not yet be on "
                 f"PyPI, or another resolution or network error); see {install}. If the "
                 "previous group is not on PyPI yet, publish its GitHub releases, wait, "
-                "then rerun"
+                "then rerun make release-pypi-ci"
             ) from error
         freeze = Path(f"{stem}-freeze.log")
         run(["uv", "pip", "freeze", "--python", python], root, env, freeze)
@@ -612,17 +612,24 @@ def _pypi_ci(
     return legs
 
 
-def publish(state_path: Path, user_name: str, user_email: str) -> None:
-    """Preflight then publish the next unpublished release group with signed tags.
+@dataclass(frozen=True)
+class _Batch:
+    """The preflighted batch and the release group a publication stage works on."""
 
-    Each invocation publishes one dependency-ordered group, after running each of
-    its unpublished candidates' GitHub CI legs with dependencies from PyPI.
+    state: dict[str, object]
+    selections: list[Selection]
+    groups: list[list[str]]
+    plans: dict[str, PublicationPlan]
+    #: The first group with an unpublished member, or ``None`` when all are published.
+    current: list[str] | None
+    #: The unpublished members of ``current``.
+    pending: list[str]
 
-    :param state_path: Saved batch-release state.
-    :param user_name: Git identity name used for final tag signatures.
-    :param user_email: Git identity email used for final tag signatures.
-    :raises PublicationError: If any precondition is unsafe or incomplete, or a
-        group's dependencies are not yet installable from PyPI.
+
+def _prepare(state_path: Path) -> _Batch:
+    """Preflight the complete batch and find the next release group.
+
+    :raises PublicationError: If any precondition is unsafe or incomplete.
     """
 
     state = load_state(state_path)
@@ -634,18 +641,17 @@ def publish(state_path: Path, user_name: str, user_email: str) -> None:
     site_record = docs["site"]
     assert isinstance(site_record, dict)
     _preflight_site(site, site_record.get("fingerprint"), heads, selections)
-    plans = [
-        _preflight_candidate(selection)
+    plans = {
+        selection.name: _preflight_candidate(selection)
         for selection in selections
         if selection.candidate
-    ]
+    }
     progress = state.setdefault("publication", {})
     if not isinstance(progress, dict):
         raise PublicationError("publication progress is malformed")
-    by_name = {plan.selection.name: plan for plan in plans}
 
     def published(name: str) -> bool:
-        plan = by_name[name]
+        plan = plans[name]
         record = progress.get(name)
         return (
             isinstance(record, dict)
@@ -654,34 +660,103 @@ def publish(state_path: Path, user_name: str, user_email: str) -> None:
         )
 
     current = next((group for group in groups if not all(map(published, group))), None)
-    if current is None:
-        print(
-            "== Every release group is published. Next: make release-final-check, "
-            "then release the httk2 metapackage."
-        )
+    pending = [name for name in current or [] if not published(name)]
+    return _Batch(state, selections, groups, plans, current, pending)
+
+
+def _all_published() -> None:
+    """Report that nothing is left to publish."""
+
+    print(
+        "== Every release group is published. Next: make release-final-check, "
+        "then release the httk2 metapackage."
+    )
+
+
+def pypi_ci(state_path: Path) -> None:
+    """Run the next release group's GitHub CI legs with dependencies from PyPI.
+
+    The unpublished members of the first group with an unpublished member run
+    each CI leg once more from a snapshot of the commit to be tagged, now with
+    every dependency installed from PyPI. The result, recorded per member and
+    commit, is the evidence :func:`publish` requires. Needs ``uv``, ``make`` and
+    network access; :func:`publish` needs neither.
+
+    :param state_path: Saved batch-release state.
+    :raises PublicationError: If any precondition is unsafe or incomplete, or a
+        group's dependencies are not yet installable from PyPI.
+    :raises subprocess.CalledProcessError: If a CI leg fails.
+    """
+
+    batch = _prepare(state_path)
+    if batch.current is None:
+        _all_published()
         return
     root = release_root() / "publish-ci"
     root.mkdir(exist_ok=True)
-    ci_records = state.setdefault("publication_ci", {})
+    ci_records = batch.state.setdefault("publication_ci", {})
     if not isinstance(ci_records, dict):
         raise PublicationError("publication CI evidence is malformed")
-    for name in current:
-        if not published(name):
-            plan = by_name[name]
-            legs = _pypi_ci(plan, selections, root)
-            ci_records[name] = {"commit": plan.head, "legs": legs}
-            save_state(state_path, state)
-    for name in current:
-        plan = by_name[name]
+    for name in batch.pending:
+        plan = batch.plans[name]
+        legs = _pypi_ci(plan, batch.selections, root)
+        ci_records[name] = {"commit": plan.head, "legs": legs}
+        save_state(state_path, batch.state)
+    print(
+        f"== PyPI-resolved CI passed for group {batch.groups.index(batch.current) + 1}:"
+    )
+    for name in batch.pending:
+        print(f"   {name}: {batch.plans[name].head}")
+    print("Next: make release-merge-tag-and-push-main (needs only git and python3).")
+
+
+def publish(state_path: Path, user_name: str, user_email: str) -> None:
+    """Preflight then publish the next unpublished release group with signed tags.
+
+    Each invocation publishes one dependency-ordered group. It runs only Git and
+    needs no virtual environment, ``uv`` or ``make``: each unpublished member must
+    already have passed :func:`pypi_ci` at the exact commit to be tagged.
+
+    :param state_path: Saved batch-release state.
+    :param user_name: Git identity name used for final tag signatures.
+    :param user_email: Git identity email used for final tag signatures.
+    :raises PublicationError: If any precondition is unsafe or incomplete, or a
+        member lacks PyPI-resolved CI evidence at its current commit.
+    """
+
+    batch = _prepare(state_path)
+    if batch.current is None:
+        _all_published()
+        return
+    ci_records = batch.state.get("publication_ci", {})
+    if not isinstance(ci_records, dict):
+        raise PublicationError("publication CI evidence is malformed")
+    missing = []
+    for name in batch.pending:
+        record = ci_records.get(name)
+        if (
+            not isinstance(record, dict)
+            or record.get("commit") != batch.plans[name].head
+        ):
+            missing.append(name)
+    if missing:
+        raise PublicationError(
+            "no PyPI-resolved CI evidence at the commit to be tagged for "
+            f"{', '.join(missing)}; run make release-pypi-ci first"
+        )
+    progress = batch.state["publication"]
+    assert isinstance(progress, dict)
+    for name in batch.current:
+        plan = batch.plans[name]
         _publish_one(plan, user_name, user_email)
         progress[name] = {"commit": plan.head, "tag": f"v{plan.selection.version}"}
-        save_state(state_path, state)
-    print(f"== Published group {groups.index(current) + 1}:")
-    for name in current:
-        print(f"   {name}: v{by_name[name].selection.version}")
+        save_state(state_path, batch.state)
+    print(f"== Published group {batch.groups.index(batch.current) + 1}:")
+    for name in batch.current:
+        print(f"   {name}: v{batch.plans[name].selection.version}")
     print(
         "Create these GitHub releases now; when their packages are on PyPI (and their "
-        "versioned docs have deployed), rerun make release-merge-tag-and-push-main "
-        "for the next group."
+        "versioned docs have deployed), run make release-pypi-ci and then "
+        "make release-merge-tag-and-push-main for the next group."
     )
-    print_release_groups(selections)
+    print_release_groups(batch.selections)

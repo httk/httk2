@@ -47,7 +47,7 @@ define git_foreach
 endef
 
 .PHONY: clean dist-clean dist dist-check release-check release-prepare checkout checkout-develop checkout-main update-submodules fetch pull push \
-	install install-minimal install-develop install-full ssh-push-remotes ci release-check-all release-docs-build release-aggregate-docs-build release-merge-tag-and-push-main release-final-check status
+	install install-minimal install-develop install-full ssh-push-remotes ci release-check-all release-docs-build release-aggregate-docs-build release-pypi-ci release-merge-tag-and-push-main release-final-check status
 
 checkout: checkout-develop
 
@@ -189,6 +189,12 @@ release-docs-build:
 release-aggregate-docs-build:
 	$(RELEASE_BATCH) aggregate-docs --site "$(MODULES_DIR)/$(HTTK_DOCS_REPOSITORY)" --base-url "$(DOCS_BASE_URL)"
 
+# Run in the development environment (needs uv, make and network): the next
+# release group's GitHub CI legs with every dependency from PyPI.
+release-pypi-ci:
+	$(RELEASE_BATCH) pypi-ci
+
+# Git only (python3 stdlib, git, gpg): runs outside any venv or sandbox.
 release-merge-tag-and-push-main:
 	$(RELEASE_BATCH) publish --user-name "$(GIT_USER_NAME)" --user-email "$(GIT_USER_EMAIL)"
 

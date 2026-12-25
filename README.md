@@ -210,7 +210,8 @@ make release-docs-build                # strict docs pinned to the tested batch
 # Commit and push the module documentation changes.
 make release-aggregate-docs-build      # aggregate docs at final module commits
 # Commit and push the aggregate documentation changes.
-make release-merge-tag-and-push-main    # signed final tags; prints release groups
+make release-pypi-ci                   # next group's CI legs, dependencies from PyPI
+make release-merge-tag-and-push-main    # Git only: signed final tags; prints groups
 ```
 
 Unselected modules use their latest stable-tagged main-branch commits.

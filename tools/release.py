@@ -34,8 +34,13 @@ def main() -> int:
     )
     aggregate.add_argument("--site", type=Path, default=Path("modules/httk.github.io"))
     aggregate.add_argument("--base-url", default="https://docs.httk.org")
+    commands.add_parser(
+        "pypi-ci",
+        help="Run the next release group's CI legs with dependencies from PyPI.",
+    )
     publish = commands.add_parser(
-        "publish", help="Sign and push the verified module releases."
+        "publish",
+        help="Sign and push the next release group (Git only; after pypi-ci).",
     )
     publish.add_argument("--user-name", required=True)
     publish.add_argument("--user-email", required=True)
@@ -78,6 +83,10 @@ def main() -> int:
             final_check(
                 args.metapackage.resolve(), args.modules_dir.resolve(), args.modules
             )
+        elif args.command == "pypi-ci":
+            from tools.release_publish import pypi_ci
+
+            pypi_ci(state_path)
         else:
             from tools.release_publish import publish
 
