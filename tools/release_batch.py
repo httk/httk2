@@ -465,6 +465,16 @@ def environment(venv: Path) -> dict[str, str]:
     return env
 
 
+def _refresh(selections: list[Selection]) -> list[str]:
+    """Return ``uv`` flags that revalidate each batch distribution in its cache.
+
+    uv's shared cache keys a wheel by name, version and file name, so a wheel
+    rebuilt at the same path after a code change otherwise installs as the
+    earlier batch's build.
+    """
+    return [flag for item in selections for flag in ("--refresh-package", item.name)]
+
+
 def run(command: list[str], cwd: Path, env: dict[str, str], log: Path) -> None:
     """Run *command*, retaining output in *log* and raising on failure.
 
@@ -778,6 +788,7 @@ def _rehearse_ci(
                     str(wheels),
                     "--constraint",
                     str(constraints),
+                    *_refresh(selections),
                     "-e",
                     f"{source}[{leg}]",
                 ],
@@ -922,6 +933,7 @@ def _rehearse_final(
             str(wheels),
             "--constraint",
             str(constraints),
+            *_refresh(selections),
             *requirements,
         ],
         work,
@@ -1057,6 +1069,7 @@ def _wheel_gate(
             str(smoke / "bin/python"),
             "--constraint",
             str(constraints),
+            *_refresh(selections),
             *map(str, batch_wheels),
         ],
         work,

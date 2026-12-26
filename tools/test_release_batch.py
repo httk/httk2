@@ -623,6 +623,7 @@ class ReleaseBatchTests(unittest.TestCase):
             and any(str(item).endswith(".whl") for item in command)
         )
         self.assertNotIn("--find-links", install)
+        self.assertEqual(install[install.index("--refresh-package") + 1], "mod")
         self.assertTrue(any(str(item).endswith(".whl") for item in install))
         imports = next(
             command
@@ -935,6 +936,7 @@ class ReleaseBatchTests(unittest.TestCase):
                             str(wheels),
                             "--constraint",
                             str(constraints),
+                            *release_batch._refresh(selections),
                             "-e",
                             f"{source}[{leg}]",
                         ],
@@ -1053,6 +1055,12 @@ class ReleaseBatchTests(unittest.TestCase):
                 str(wheels),
                 "--constraint",
                 str(constraints),
+                "--refresh-package",
+                "httk-core",
+                "--refresh-package",
+                "httk-workflow-vasp",
+                "--refresh-package",
+                "httk-old",
                 "httk-core[dev,ci]",
                 "httk-workflow-vasp[dev,ci]",
                 "httk-old[dev,ci]",
