@@ -233,6 +233,32 @@ class ReleaseBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             release_batch.select_modules(self.modules, ["mod"])
 
+    def test_rc0_behind_development_head_is_an_error_not_a_fallback(self) -> None:
+        """An unfinalised rc0 for the branch's version must be at its HEAD."""
+        repo = self.repo(version="1.0.0")
+        _git(repo, "tag", "v1.0.0")
+        _git(repo, "switch", "-c", "develop")
+        self.write_project(repo, "mod", "1.1.0")
+        self.commit(repo, "candidate")
+        _git(repo, "tag", "v1.1.0-rc0")
+        (repo / "docs").mkdir()
+        (repo / "docs" / "index.md").write_text("updated\n")
+        head = self.commit(repo, "Docs update for release")
+        with self.assertRaisesRegex(
+            ValueError,
+            r"mod: v1\.1\.0-rc0 is at \w{12}, not at develop HEAD "
+            rf"{head[:12]}; move it there \(git tag -f v1\.1\.0-rc0 develop\)",
+        ):
+            release_batch.select_modules(self.modules, ["mod"])
+        # An rc0 for another version stays an old marker, as documented.
+        _git(repo, "tag", "-d", "v1.1.0-rc0")
+        _git(repo, "tag", "v1.0.1-rc0", "v1.0.0")
+        self.assertIsNone(release_batch._candidate("mod", repo))
+        # Once finalised, the version's rc0 is history wherever it is.
+        _git(repo, "tag", "v1.1.0-rc0", "HEAD~1")
+        _git(repo, "tag", "v1.1.0", "HEAD~1")
+        self.assertIsNone(release_batch._candidate("mod", repo))
+
     def test_finalised_rc0_is_not_an_active_candidate(self) -> None:
         """A matching final tag makes the rc0 historical rather than selectable."""
         repo = self.repo()

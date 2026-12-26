@@ -140,6 +140,23 @@ def _candidate(name: str, repo: Path) -> Selection | None:
                 f"{name}: {stray[0]} is at the checked-out HEAD but the "
                 f"development branch is {branch}"
             )
+        # An unfinalised rc0 for the branch's own version means that version is
+        # being released: falling back to the last stable release would check
+        # a batch nobody asked for (as after a docs-update commit on top of it).
+        unfinalised = {
+            tag
+            for tag in tags
+            if _RC.fullmatch(tag) and tag.removesuffix("-rc0") not in tags
+        }
+        if head is not None and unfinalised:
+            tag = f"v{_project_version(repo, head)}-rc0"
+            if tag in unfinalised:
+                raise ValueError(
+                    f"{name}: {tag} is at {tags[tag][:12]}, not at {branch} HEAD "
+                    f"{head[:12]}; move it there (git tag -f {tag} {branch}) "
+                    "to release this version, or delete it to use the last "
+                    "stable release"
+                )
         return None
     if len(candidates) != 1:
         raise ValueError(

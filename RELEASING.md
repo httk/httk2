@@ -43,7 +43,10 @@ signing key for the final publication command. The code matrix uses Python
    (or local `main` when no remote-tracking branch exists). Selection follows
    main-branch commit history, not tag dates. An old rc0 away from HEAD does
    not select a module, but an unfinalised rc0 at a checked-out HEAD other
-   than the development-branch HEAD is an error. No versions or dependency floors are changed for you.
+   than the development-branch HEAD is an error, and so is an unfinalised
+   rc0 for the development branch's own version that is not at its HEAD
+   (for example after the documentation commit of an earlier batch): move it
+   to HEAD to release that version, or delete it to use the stable release. No versions or dependency floors are changed for you.
    `make pull` fetches tags and the configured remote-tracking refs (normally
    including `origin/main`) before selection. With a restricted fetch refspec,
    fetch `origin/main` explicitly if needed. Stable final tags are
@@ -181,7 +184,9 @@ this order:
 
 1. Review, commit and push the generated module documentation on `develop`
    (on `main` for main-only repositories).
-   Leave the rc0 markers at the original code-tested commits.
+   Leave the rc0 markers at the original code-tested commits. If code must
+   change after this, move every unreleased candidate's rc0 to its new HEAD,
+   which includes these documentation commits, before `release-check-all`.
 2. Run `make release-aggregate-docs-build`. This separate stage prepares and
    strictly checks the aggregate site against the final module commits, then
    updates its lock, ecosystem manifest and
