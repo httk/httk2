@@ -233,22 +233,42 @@ class ReleaseBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             release_batch.select_modules(self.modules, ["mod"])
 
-    def test_rc0_behind_development_head_is_an_error_not_a_fallback(self) -> None:
-        """An unfinalised rc0 for the branch's version must be at its HEAD."""
+    def test_rc0_behind_development_head_by_documentation_stays_the_candidate(
+        self,
+    ) -> None:
+        """Documentation commits after rc0 keep it; a code change is an error, not a fallback."""
         repo = self.repo(version="1.0.0")
         _git(repo, "tag", "v1.0.0")
         _git(repo, "switch", "-c", "develop")
         self.write_project(repo, "mod", "1.1.0")
-        self.commit(repo, "candidate")
+        candidate = self.commit(repo, "candidate")
         _git(repo, "tag", "v1.1.0-rc0")
         (repo / "docs").mkdir()
-        (repo / "docs" / "index.md").write_text("updated\n")
-        head = self.commit(repo, "Docs update for release")
+        (repo / "docs" / "requirements.lock").write_text("updated\n")
+        (repo / "README.md").write_text("updated\n")
+        self.commit(repo, "Docs update for release")
+        (selection,) = release_batch.select_modules(self.modules, ["mod"])
+        # Checked at the rc0 commit, whose code the branch HEAD keeps.
+        self.assertEqual(
+            (selection.commit, selection.version, selection.candidate, selection.tag),
+            (candidate, "1.1.0", True, "v1.1.0-rc0"),
+        )
+        (repo / "src" / "code.py").write_text("changed = True\n")
+        head = self.commit(repo, "Late fix")
         with self.assertRaisesRegex(
             ValueError,
-            r"mod: v1\.1\.0-rc0 is at \w{12}, not at develop HEAD "
-            rf"{head[:12]}; move it there \(git tag -f v1\.1\.0-rc0 develop\)",
+            rf"mod: v1\.1\.0-rc0 is at {candidate[:12]}, but develop HEAD "
+            rf"{head[:12]} changes code since then \(src/code\.py\); move it "
+            r"there \(git tag -f v1\.1\.0-rc0 develop\)",
         ):
+            release_batch.select_modules(self.modules, ["mod"])
+        # An rc0 off the branch's history is never a candidate.
+        _git(repo, "switch", "-c", "side", "v1.0.0")
+        (repo / "side.txt").write_text("side\n")
+        self.commit(repo, "side")
+        _git(repo, "tag", "-f", "v1.1.0-rc0")
+        _git(repo, "switch", "develop")
+        with self.assertRaisesRegex(ValueError, r"\(\(not a descendant\)\)"):
             release_batch.select_modules(self.modules, ["mod"])
         # An rc0 for another version stays an old marker, as documented.
         _git(repo, "tag", "-d", "v1.1.0-rc0")

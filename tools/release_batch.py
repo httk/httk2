@@ -141,29 +141,36 @@ def _candidate(name: str, repo: Path) -> Selection | None:
                 f"development branch is {branch}"
             )
         # An unfinalised rc0 for the branch's own version means that version is
-        # being released: falling back to the last stable release would check
-        # a batch nobody asked for (as after a docs-update commit on top of it).
+        # being released. Commits after it that change only documentation (such
+        # as the docs stage's own) keep it the candidate, checked at the rc0
+        # commit; a code change must not silently fall back to a stable release.
         unfinalised = {
             tag
             for tag in tags
             if _RC.fullmatch(tag) and tag.removesuffix("-rc0") not in tags
         }
-        if head is not None and unfinalised:
-            tag = f"v{_project_version(repo, head)}-rc0"
-            if tag in unfinalised:
-                raise ValueError(
-                    f"{name}: {tag} is at {tags[tag][:12]}, not at {branch} HEAD "
-                    f"{head[:12]}; move it there (git tag -f {tag} {branch}) "
-                    "to release this version, or delete it to use the last "
-                    "stable release"
-                )
-        return None
+        if head is None or not unfinalised:
+            return None
+        tag = f"v{_project_version(repo, head)}-rc0"
+        if tag not in unfinalised:
+            return None
+        changes = _code_changes(repo, tags[tag], head)
+        if changes:
+            raise ValueError(
+                f"{name}: {tag} is at {tags[tag][:12]}, but {branch} HEAD "
+                f"{head[:12]} changes code since then ({', '.join(changes[:3])}"
+                f"{', ...' if len(changes) > 3 else ''}); move it there "
+                f"(git tag -f {tag} {branch}) to release this version, or delete "
+                "it to use the last stable release"
+            )
+        candidates = [tag]
     if len(candidates) != 1:
         raise ValueError(
             f"{name}: {branch} has multiple rc0 tags: {', '.join(candidates)}"
         )
     tag = candidates[0]
-    version = _project_version(repo, head)
+    commit = tags[tag]
+    version = _project_version(repo, commit)
     if tag != f"v{version}-rc0":
         raise ValueError(
             f"{name}: {tag} does not match {branch} pyproject.toml version {version}"
@@ -186,7 +193,7 @@ def _candidate(name: str, repo: Path) -> Selection | None:
     )
     if dirty:
         raise ValueError(f"{name}: active {tag} requires a clean checkout:\n{dirty}")
-    return Selection(name, repo, head, version, True, tag)
+    return Selection(name, repo, commit, version, True, tag)
 
 
 def _stable(name: str, repo: Path) -> Selection:
@@ -1283,6 +1290,22 @@ def _selection(record: object) -> tuple[Selection, str]:
         record["candidate"],
         record["tag"],
     ), record["code_fingerprint"]
+
+
+def _code_changes(repo: Path, older: str, newer: str) -> list[str]:
+    """Return the paths outside documentation and prose that *newer* changes since *older*.
+
+    :param repo: Repository holding both commits.
+    :param older: Commit expected to be an ancestor of *newer*.
+    :param newer: Later commit.
+    :return: Changed code paths, or ``["(not a descendant)"]`` when *older* is not an ancestor.
+    """
+    if not _is_ancestor(repo, older, newer):
+        return ["(not a descendant)"]
+    changed = git(repo, "diff", "--name-only", "-z", "--no-renames", older, newer)
+    return [
+        path for path in changed.split("\0") if path and _include(path, code_only=True)
+    ]
 
 
 def _is_ancestor(repo: Path, older: str, newer: str) -> bool:
