@@ -577,6 +577,31 @@ def _site_environment(
     ]
 
 
+def _release_tag_only(child: Path, item: Selection, log: Path) -> None:
+    """Leave the final tag as the only tag at *item*'s commit in a disposable clone.
+
+    The ecosystem manifest names the checkout by ``git describe --exact-match
+    --tags``, which prefers an annotated rc0 at the same commit over the final tag.
+    """
+
+    tag = f"v{item.version}"
+    for other in git(child, "tag", "--points-at", item.commit).split():
+        if other != tag:
+            _command(["git", "tag", "-d", other], child, os.environ.copy(), log)
+    if subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+        cwd=child,
+        capture_output=True,
+        check=False,
+    ).returncode:
+        _command(
+            ["git", "-c", "tag.gpgSign=false", "tag", tag, item.commit],
+            child,
+            os.environ.copy(),
+            log,
+        )
+
+
 def _aggregate(
     state: dict[str, object],
     selections: list[Selection],
@@ -643,19 +668,7 @@ def _aggregate(
             os.environ.copy(),
             work / "logs" / f"site-{item.name}-checkout.log",
         )
-        tag = f"v{item.version}"
-        if subprocess.run(
-            ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
-            cwd=child,
-            capture_output=True,
-            check=False,
-        ).returncode:
-            _command(
-                ["git", "-c", "tag.gpgSign=false", "tag", tag, item.commit],
-                child,
-                os.environ.copy(),
-                work / "logs" / f"site-{item.name}-tag.log",
-            )
+        _release_tag_only(child, item, work / "logs" / f"site-{item.name}-tag.log")
         _command(
             ["git", "add", f"submodules/{item.name}"],
             scratch,

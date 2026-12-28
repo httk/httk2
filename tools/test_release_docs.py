@@ -181,6 +181,40 @@ class ReleaseDocsFilesTest(unittest.TestCase):
                     "passed",
                 )
 
+    def test_site_checkout_names_the_final_tag_even_with_an_annotated_rc0_there(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+
+            def git(*arguments: str) -> str:
+                return subprocess.run(
+                    ["git", *arguments],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "Test")
+            git("commit", "--quiet", "--allow-empty", "-m", "earlier")
+            git("tag", "-a", "-m", "earlier", "v1.0.0-rc0")
+            git("commit", "--quiet", "--allow-empty", "-m", "candidate")
+            git("tag", "-a", "-m", "candidate", "v1.1.0-rc0")
+            commit = git("rev-parse", "HEAD")
+            item = release_batch.Selection(
+                "module", repo, commit, "1.1.0", True, "v1.1.0-rc0"
+            )
+            release_docs._release_tag_only(repo, item, Path(temporary) / "tag.log")
+            self.assertEqual(
+                git("describe", "--exact-match", "--tags", "HEAD"), "v1.1.0"
+            )
+            self.assertEqual(git("tag", "--list", "v1.0.0-rc0"), "v1.0.0-rc0")
+            release_docs._release_tag_only(repo, item, Path(temporary) / "tag.log")
+            self.assertEqual(git("tag", "--points-at", "HEAD"), "v1.1.0")
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
