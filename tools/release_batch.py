@@ -1230,13 +1230,16 @@ def check_batch(
                 work / f"logs/{version}-freeze.log",
             )
             for selection in selections:
-                # Candidates have ci-all (_check_targets); older stable tags may not.
-                target = (
-                    "ci-all"
-                    if selection.candidate
-                    or _has_target(sources[selection.name], "ci-all")
-                    else "ci"
-                )
+                # Candidates run their whole gate (ci-all, see _check_targets). A
+                # stable release's code is published and cannot change, so only
+                # its tests can tell anything about this batch: its lint and
+                # type checks would fail on new third-party stubs it cannot adopt.
+                if selection.candidate:
+                    target = "ci-all"
+                elif _has_target(sources[selection.name], "test-all"):
+                    target = "test-all"
+                else:
+                    target = "test"
                 run(
                     ["make", target, f"PYTHON={venv / 'bin/python'}"],
                     sources[selection.name],

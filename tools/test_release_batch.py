@@ -446,7 +446,7 @@ class ReleaseBatchTests(unittest.TestCase):
             release_batch.check_batch([selection], state_path)
         rendered = [" ".join(command) for command in commands]
         self.assertTrue(
-            any(command.startswith("make ci-all PYTHON=") for command in rendered)
+            any(command.startswith("make test-all PYTHON=") for command in rendered)
         )
         self.assertTrue(
             any("uv pip install" in command and "-e" in command for command in rendered)
@@ -711,15 +711,18 @@ class ReleaseBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no CI install line found in"):
             release_batch.ci_legs(self.root / "nothing")
 
-    def test_code_matrix_runs_ci_all_and_ci_only_for_older_stable_tags(self) -> None:
-        """Candidates run ci-all in the matrix; a stable tag without it keeps ci."""
+    def test_code_matrix_runs_ci_all_for_candidates_and_only_tests_for_stables(
+        self,
+    ) -> None:
+        """Candidates run ci-all; stable tags run test-all, or test where they lack it."""
         candidate = self.repo()
         stable = self.repo("old")
-        (stable / "Makefile").write_text("ci:\n\t@true\nci-all := ignored\n")
-        self.assertFalse(release_batch._has_target(stable, "ci-all"))
-        (stable / "Makefile").write_text("ci:\n\t@true\nci-all : ci\n")
-        self.assertTrue(release_batch._has_target(stable, "ci-all"))
-        (stable / "Makefile").write_text("ci:\n\t@true\n")
+        split = self.repo("split")
+        (stable / "Makefile").write_text("test:\n\t@true\ntest-all := ignored\n")
+        self.assertFalse(release_batch._has_target(stable, "test-all"))
+        (stable / "Makefile").write_text("test:\n\t@true\ntest-all : test\n")
+        self.assertTrue(release_batch._has_target(stable, "test-all"))
+        (stable / "Makefile").write_text("ci:\n\t@true\ntest:\n\t@true\n")
         selections = [
             release_batch.Selection(
                 "mod",
@@ -731,6 +734,14 @@ class ReleaseBatchTests(unittest.TestCase):
             ),
             release_batch.Selection(
                 "old", stable, self.commit(stable, "unsplit"), "1.0.0", False, "v1.0.0"
+            ),
+            release_batch.Selection(
+                "split",
+                split,
+                _git(split, "rev-parse", "HEAD"),
+                "1.0.0",
+                False,
+                "v1.0.0",
             ),
         ]
         calls: list[tuple[list[str], Path]] = []
@@ -751,10 +762,10 @@ class ReleaseBatchTests(unittest.TestCase):
         python = work / "venvs/3.12/bin/python"
         self.assertEqual(
             [(command[1], cwd.name) for command, cwd in calls if command[0] == "make"],
-            [("ci-all", "mod"), ("ci", "old")],
+            [("ci-all", "mod"), ("test", "old"), ("test-all", "split")],
         )
         self.assertTrue((work / "logs/3.12-mod-ci.log").is_file())
-        self.assertIn(["make", "ci", f"PYTHON={python}"], [c for c, _ in calls])
+        self.assertIn(["make", "test", f"PYTHON={python}"], [c for c, _ in calls])
 
     def test_candidates_without_ci_all_or_test_all_are_refused_first(self) -> None:
         """A candidate lacking a uniform target fails before any gate; stables pass."""

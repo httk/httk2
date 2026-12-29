@@ -64,10 +64,13 @@ signing key for the final publication command. The code matrix uses Python
 
    The helper snapshots the chosen commits and installs the complete batch
    together in a fresh environment for each Python version. It runs every
-   selected module's `make ci-all` (module and integration tests), or
-   `make ci` where the Makefile has no `ci-all` target (older stable
-   releases), including modules reused from stable releases, and stops at the
-   first failure. Distribution and isolated wheel checks
+   candidate's `make ci-all` (static checks, module and integration tests)
+   and every module reused from a stable release's `make test-all`, or
+   `make test` where the Makefile has no `test-all` target (older releases),
+   and stops at the first failure. A stable release's code is published and
+   cannot change, so its lint and type checks are not rerun: a new
+   third-party release (for example new type stubs) must not block a batch
+   that cannot fix them. Distribution and isolated wheel checks
    retain packaging coverage. **This phase does not build or refresh docs.**
    Incompatible dependency requirements fail resolution; unpublished members
    of this batch are supplied locally rather than deferred to another cycle.
@@ -142,7 +145,7 @@ and runs profile-scaled tests at extended depth. The *full* profile
 
 | Stage | Runs |
 |---|---|
-| `make ci`, every matrix lane of `make release-check-all` | normal profile (lanes run `make ci-all`: normal profile, then `test-integration`, the integration tests at extended depth) |
+| `make ci`, every matrix lane of `make release-check-all` | normal profile (lanes run candidates' `make ci-all`: normal profile, then `test-integration`, the integration tests at extended depth; stable releases' `make test-all`) |
 | wheel-installed final rehearsal, `make release-final-check` (the PyPI full suite) | `make test-all`: extended plus integration (*httk-store*: normal plus integration; its extended tests run in its database CI lanes on every push) |
 | `make test-full` | on explicit request only |
 
