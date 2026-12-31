@@ -309,16 +309,17 @@ make release-final-check
 ```
 
 It installs the metapackage from this release checkout with its `codes`
-extra, the modules it requires from PyPI, and each checked module's `dev` and
-`ci` extras from PyPI, into one fresh Python 3.12 environment (no local wheels
+extra, the modules it requires from PyPI, and every one of those modules' `dev`
+and `ci` extras from PyPI, into one fresh Python 3.12 environment (no local wheels
 or editable module installs). It then runs every module's `make test-all`
 from a snapshot of its local `vX.Y.Z` tag for the installed version against
 that environment, and prints each installed module as `name==version`.
 Modules whose tag has no `test-all` target are skipped with a note. `CI` and
 `HTTK_TEST_*` variables are passed through, as are `TEST_TIMEOUT_SECONDS` and
 `EXTENDED_TEST_TIMEOUT_SECONDS` to `make test-all`.
-`FINAL_CHECK_MODULES="httk-core httk-store"` limits the check, including the
-extras installed, to those modules. It does not use or change the batch state.
+`FINAL_CHECK_MODULES="httk-core httk-store"` limits the tests run to those
+modules; the extras installed stay the same, so a module's integration tests
+see the same siblings' optional dependencies as in a full run. It does not use or change the batch state.
 
 The metapackage's dependency floors should name this batch's versions before
 the metapackage is tagged; otherwise the check (and `full-suite.yml`) tests
@@ -342,10 +343,11 @@ the tag/version match and uploads through PyPI Trusted Publishing.
 
 The GitHub release also runs `full-suite.yml`: one job per published module,
 each installing the metapackage from the release checkout with its `codes`
-extra, the modules from PyPI, and only that job's module's `dev` and `ci`
-extras, then running that module's `test-all` (the final check with
-`FINAL_CHECK_MODULES` set to that module; a local `make release-final-check`
-installs every module's extras). The metapackage is uploaded to PyPI only when
+extra, the modules from PyPI, and every module's `dev` and `ci` extras, then
+running that module's `test-all` (the final check with `FINAL_CHECK_MODULES` set
+to that module). Each job first removes world write from the runner's
+interpreter, whose tool cache is mode 777, as *httk-workflow*'s daemon refuses
+a world-writable trusted command. The metapackage is uploaded to PyPI only when
 every job passes. To retry after a flaky or since-fixed failure, open the run
 under Actions and choose "Re-run failed jobs"; the upload follows once all jobs
 pass. Modules already on PyPI stay published whatever happens to this run.

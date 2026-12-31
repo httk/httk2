@@ -155,10 +155,10 @@ class FinalCheckTests(unittest.TestCase):
         self.assertEqual(sum(step[0] == ["npm", "ci"] for step in steps), 1)
 
     def test_names_filter_and_unknown_names(self) -> None:
-        """Named modules narrow the check; a name the metapackage lacks is refused."""
+        """Named modules narrow the tests run, not the extras installed; a name the metapackage lacks is refused."""
         self.check(["httk_store"])
         self.assertIn("httk-store[dev,ci]==2.0.0", self.calls[3][0])
-        self.assertNotIn("httk-core[dev,ci]==1.0.0", self.calls[3][0])
+        self.assertIn("httk-core[dev,ci]==1.0.0", self.calls[3][0])
         self.assertFalse(any(command[0] == "make" for command, *_ in self.calls))
         with self.assertRaisesRegex(ValueError, "not installed by .*: httk-absent$"):
             self.check(["httk-core", "httk-absent"])

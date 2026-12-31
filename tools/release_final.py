@@ -22,10 +22,12 @@ from tools.release_batch import (
 def final_check(metapackage: Path, modules_dir: Path, names: list[str] | None) -> None:
     """Run every module's ``make test-all`` against the PyPI-installed metapackage.
 
-    Installs ``<metapackage>[codes]`` and each module's ``dev``/``ci`` extras from
-    PyPI into one Python 3.12 environment, then runs ``make test-all`` from a
-    snapshot of each module's ``v<installed version>`` tag (after ``npm ci`` where
-    it has a ``package-lock.json``). Stops at the first failure.
+    Installs ``<metapackage>[codes]`` and every installed module's ``dev``/``ci``
+    extras from PyPI into one Python 3.12 environment, whichever modules are
+    checked, so one module's check sees the same environment alone as in a full
+    run. Then runs ``make test-all`` from a snapshot of each checked module's
+    ``v<installed version>`` tag (after ``npm ci`` where it has a
+    ``package-lock.json``). Stops at the first failure.
 
     :param metapackage: The httk2 metapackage checkout.
     :param modules_dir: Directory holding the module repositories.
@@ -79,7 +81,10 @@ def final_check(metapackage: Path, modules_dir: Path, names: list[str] | None) -
             "install",
             "--python",
             python,
-            *(f"{name}[dev,ci]=={installed[name]}" for name in selected),
+            *(
+                f"{name}[dev,ci]=={version}"
+                for name, version in sorted(installed.items())
+            ),
         ],
         work,
         env,
