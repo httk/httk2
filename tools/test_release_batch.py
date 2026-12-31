@@ -42,6 +42,11 @@ class ReleaseBatchTests(unittest.TestCase):
         patcher = patch.object(release_batch, "RELEASE_ROOT", self.release)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Commands get CI=true only from the tool (as GitHub's runner sets it itself).
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("CI", None)
 
     def tearDown(self) -> None:
         """Remove fixture repositories."""

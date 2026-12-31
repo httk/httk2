@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -33,6 +34,11 @@ class PublicationFixture(unittest.TestCase):
         root = patch.object(release_batch, "RELEASE_ROOT", self.root / "release")
         root.start()
         self.addCleanup(root.stop)
+        # Commands get CI=true only from the tool (as GitHub's runner sets it itself).
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("CI", None)
         self.events: list[tuple[Path, tuple[str, ...]]] = []
         self.envs: list[dict[str, str]] = []
         self.freeze = "numpy==2.0.0\n"
