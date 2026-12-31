@@ -613,6 +613,46 @@ class PublicationFixture(unittest.TestCase):
         )
         self.assertFalse(any(args[0] in {"push", "run"} for _, args in self.events))
 
+    def test_a_published_member_may_move_on_before_the_next_group(self) -> None:
+        """A published member is checked at its tag; pypi-ci needs no signing keys."""
+
+        core = self._repository("core")
+        addon = self._repository("addon", ["core>=1"])
+        state = self._state(self._site())
+        signer = self._unsigned_signer()
+        with patch.object(release_publish, "git", signer):
+            self._release(state)
+        (core.repo / "code.py").write_text("fixed_after_release = True\n")
+        _run("git", "commit", "-am", "fix after release", cwd=core.repo)
+        _run("git", "push", "origin", "develop", cwd=core.repo)
+
+        def no_keys(repo: Path, *args: str) -> str:
+            if args[:1] == ("verify-tag",):
+                raise subprocess.CalledProcessError(1, ["git", *args])
+            return signer(repo, *args)
+
+        self.events.clear()
+        with patch.object(release_publish, "git", no_keys):
+            release_publish.pypi_ci(state)
+        self.assertEqual(self.ci_runs(), ["addon"])
+        with (
+            patch.object(release_publish, "git", no_keys),
+            self.assertRaisesRegex(
+                release_publish.PublicationError, "core: local: final tag signature"
+            ),
+        ):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        with patch.object(release_publish, "git", signer):
+            release_publish.publish(state, "Test User", "test@example.invalid")
+        self.assertEqual(
+            addon.commit, release_publish._remote_tag_commit(addon.repo, "v1.0.0")
+        )
+        _run(
+            "git", "tag", "-f", "-a", "-m", "moved", "v1.0.0", "develop", cwd=core.repo
+        )
+        with self.assertRaisesRegex(ValueError, "core: code inputs changed"):
+            release_batch.verify_code(json.loads(state.read_text()))
+
     def test_publication_record_without_remote_tag_is_unpublished(self) -> None:
         """A recorded member whose final tag is not on origin is published again."""
 

@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -1322,8 +1322,30 @@ def _is_ancestor(repo: Path, older: str, newer: str) -> bool:
     )
 
 
+def published_commit(state: dict[str, object], selection: Selection) -> str | None:
+    """Return the commit a candidate was published at, once this batch tagged it.
+
+    A published candidate's evidence is its final tag, so its branch may move on.
+
+    :param state: Batch state, with the publish stage's ``publication`` records.
+    :param selection: A selected module.
+    :return: The recorded commit, if the batch published *selection* and its local
+        final tag still denotes that commit; otherwise ``None``.
+    """
+    records = state.get("publication")
+    record = records.get(selection.name) if isinstance(records, dict) else None
+    if not selection.candidate or not isinstance(record, dict):
+        return None
+    tag, commit = f"v{selection.version}", record.get("commit")
+    if record.get("tag") != tag or not isinstance(commit, str):
+        return None
+    return commit if _tags(selection.repo).get(tag) == commit else None
+
+
 def verify_code(state: dict[str, object]) -> list[Selection]:
     """Revalidate code evidence, allowing only documentation/prose candidate changes.
+
+    A candidate this batch already published is checked at its published commit.
 
     :param state: Previously loaded schema-1 batch state.
     :return: The revalidated selected revisions.
@@ -1356,7 +1378,15 @@ def verify_code(state: dict[str, object]) -> list[Selection]:
         )
         if selection.tag != expected_tag:
             raise ValueError(f"{selection.name}: persisted tag/version mismatch")
-        if selection.candidate:
+        published = published_commit(state, selection)
+        if published is not None and not _is_ancestor(
+            selection.repo, selection.commit, published
+        ):
+            raise ValueError(
+                f"{selection.name}: published v{selection.version} does not descend "
+                f"from {selection.tag}"
+            )
+        if selection.candidate and published is None:
             branch = development_branch(selection.repo)
             if not _has_ref(selection.repo, branch) or not _is_ancestor(
                 selection.repo, selection.commit, branch
@@ -1366,11 +1396,10 @@ def verify_code(state: dict[str, object]) -> list[Selection]:
                 )
             actual = fingerprint(selection.repo, code_only=True)
         else:
+            at = replace(selection, commit=published or selection.commit)
             temporary = Path(tempfile.mkdtemp(prefix="verify-", dir=release_root()))
             try:
-                actual = fingerprint(
-                    snapshot(selection, temporary / "source"), code_only=True
-                )
+                actual = fingerprint(snapshot(at, temporary / "source"), code_only=True)
             finally:
                 shutil.rmtree(temporary)
         if actual != expected:

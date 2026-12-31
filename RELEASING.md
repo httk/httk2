@@ -238,6 +238,12 @@ branches, consistent aggregate gitlinks, and a fast-forward from each
 module's `main` to its verified `develop` commit (or, in main-only
 repositories, `main` already at the verified commit). Divergent branches stop
 the command; resolve them manually and revalidate if their content changes.
+A member this batch already published is checked at its published commit
+instead: its signed final tag, locally and on `origin`, must still denote that
+commit, while its branches are free to move on, so a fix committed to a released
+module does not block the remaining groups. `make release-pypi-ci` checks only
+that those tags denote the published commits; the publish stage also verifies
+their signatures, so it needs your signing keys.
 
 For candidate modules only, it advances local `main` without switching the
 working branch, creates the signed final `vX.Y.Z` tag, and atomically pushes

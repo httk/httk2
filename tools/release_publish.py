@@ -22,6 +22,7 @@ from tools.release_batch import (
     git,
     limit_overrides,
     load_state,
+    published_commit,
     release_root,
     run,
     save_state,
@@ -190,7 +191,7 @@ def _main_worktree_checked_out(repo: Path) -> bool:
 
 
 def _docs_evidence(
-    state: dict[object, object], selections: list[Selection]
+    state: dict[str, object], selections: list[Selection]
 ) -> tuple[Path, dict[str, str]]:
     """Validate and return the completed aggregate documentation evidence."""
 
@@ -208,6 +209,8 @@ def _docs_evidence(
             "documentation fingerprints do not cover exactly the candidates"
         )
     for selection in candidates:
+        if published_commit(state, selection) is not None:
+            continue  # Its documentation is published from its final tag.
         if fingerprints.get(selection.name) != fingerprint(selection.repo):
             raise PublicationError(
                 f"{selection.name}: documentation fingerprint is stale"
@@ -261,8 +264,13 @@ def _preflight_site(
     site_fingerprint: object,
     heads: dict[str, str],
     selections: list[Selection],
+    published: dict[str, str],
 ) -> None:
-    """Verify the already-committed aggregate documentation snapshot."""
+    """Verify the already-committed aggregate documentation snapshot.
+
+    *published* maps the candidates this batch already published to their
+    published commits, which their gitlinks must name instead of their branches.
+    """
 
     if not isinstance(site_fingerprint, str):
         raise PublicationError("documentation site fingerprint is missing")
@@ -276,7 +284,8 @@ def _preflight_site(
 
     selected = {
         selection.name: (
-            git(selection.repo, "rev-parse", development_branch(selection.repo))
+            published.get(selection.name)
+            or git(selection.repo, "rev-parse", development_branch(selection.repo))
             if selection.candidate
             else selection.commit
         )
@@ -348,6 +357,31 @@ def _preflight_candidate(selection: Selection) -> PublicationPlan:
             f"{selection.name}: local main cannot fast-forward to {branch}",
         )
     return PublicationPlan(selection, head, remote_main, remote_tag, branch)
+
+
+def _preflight_published(
+    selection: Selection, commit: str, signatures: bool
+) -> PublicationPlan:
+    """Verify a candidate this batch published: its final tag, local and on origin,
+    denotes the recorded commit, and with *signatures* both tags verify as signed.
+    Its branch may have moved on since.
+    """
+
+    repo = selection.repo
+    tag = f"v{selection.version}"
+    remote_tag = _remote_tag_commit(repo, tag)
+    if remote_tag != commit:
+        raise PublicationError(
+            f"{selection.name}: origin's {tag} is not the published commit {commit[:12]}"
+        )
+    if signatures:
+        _preflight_final_tags(repo, tag, commit, remote_tag)
+    remote_main = _remote_ref(repo, "refs/heads/main")
+    if remote_main is None:
+        raise PublicationError(f"{selection.name}: origin/main is absent")
+    return PublicationPlan(
+        selection, commit, remote_main, remote_tag, development_branch(repo)
+    )
 
 
 def _publish_one(plan: PublicationPlan, user_name: str, user_email: str) -> None:
@@ -626,9 +660,13 @@ class _Batch:
     pending: list[str]
 
 
-def _prepare(state_path: Path) -> _Batch:
+def _prepare(state_path: Path, *, signatures: bool = True) -> _Batch:
     """Preflight the complete batch and find the next release group.
 
+    :param state_path: Saved batch-release state.
+    :param signatures: Verify the signatures of already-published final tags; the
+        publish stage does, where the signing keys are, and ``release-pypi-ci``
+        checks only that they denote the published commits.
     :raises PublicationError: If any precondition is unsafe or incomplete.
     """
 
@@ -640,9 +678,20 @@ def _prepare(state_path: Path) -> _Batch:
     assert isinstance(docs, dict)
     site_record = docs["site"]
     assert isinstance(site_record, dict)
-    _preflight_site(site, site_record.get("fingerprint"), heads, selections)
+    published_at = {
+        selection.name: commit
+        for selection in selections
+        if (commit := published_commit(state, selection)) is not None
+    }
+    _preflight_site(
+        site, site_record.get("fingerprint"), heads, selections, published_at
+    )
     plans = {
-        selection.name: _preflight_candidate(selection)
+        selection.name: (
+            _preflight_published(selection, published_at[selection.name], signatures)
+            if selection.name in published_at
+            else _preflight_candidate(selection)
+        )
         for selection in selections
         if selection.candidate
     }
@@ -688,7 +737,7 @@ def pypi_ci(state_path: Path) -> None:
     :raises subprocess.CalledProcessError: If a CI leg fails.
     """
 
-    batch = _prepare(state_path)
+    batch = _prepare(state_path, signatures=False)
     if batch.current is None:
         _all_published()
         return
