@@ -1,5 +1,34 @@
 # Releasing *httk₂*
 
+## tl;dr making a synchronized *httk₂* release
+
+Run steps 3–6 in the same development shell (they share
+`/tmp/httk-release-tests`), and step 6b wherever your signing key is.
+
+1. In every module to release, commit the final `project.version` on `develop`
+   (`main` in `httk-workflow-<code>` repositories) and push; then `make pull`.
+2. Mark each at its HEAD with a local tag, never pushed:
+   `git -C modules/<module> tag vX.Y.Z-rc0`.
+3. `make release-check-all`.
+4. `make release-docs-build`, then commit and push the module docs it changed.
+5. `make release-aggregate-docs-build`, then commit and push
+   `modules/httk.github.io` on `main`.
+6. For each release group, in the order the commands print:
+   1. `make release-pypi-ci`.
+   2. `make release-merge-tag-and-push-main` (Git only; signs and pushes the
+      final `vX.Y.Z` tags and `main`).
+   3. Publish the group's GitHub releases and wait until the packages are on
+      PyPI and the versioned docs have deployed.
+
+   Stop when `make release-merge-tag-and-push-main` says every group is
+   published.
+7. In this repository, set the metapackage's `project.version` and dependency
+   floors to the batch's versions, commit on `main`, and run
+   `make release-prepare VERSION=vX.Y.Z` and then `make release-final-check`.
+8. Create the signed tag `vX.Y.Z` at `main`'s HEAD, push `main` and the tag, and
+   publish the GitHub release. Its full test suite must pass before the upload
+   to PyPI.
+
 The coordinated workflow checks a whole release batch before any member needs
 to be published. Code validation and documentation preparation are separate:
 fixing a cross-reference or regenerating an inventory does not repeat the
